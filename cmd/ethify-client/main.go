@@ -167,43 +167,45 @@ func main() {
 
 	// Web Dashboard Mode
 	uiServer := client.NewUIServer(engine, pm, "")
-	var windowClosed chan struct{}
-	if !*noBrowserFlag {
-		if shutdownWhenWindowClosed() {
-			windowClosed = make(chan struct{})
-		}
-		go func() {
-			time.Sleep(800 * time.Millisecond)
-			openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag))
-			if windowClosed != nil {
-				close(windowClosed)
-			}
-		}()
-	}
 	if transferSource != "" {
 		forwardTorrentWhenReady(*httpFlag, transferSource)
 	}
 
+	serverErr := make(chan error, 1)
 	go func() {
-		if windowClosed == nil {
-			sig := <-sigChan
+		serverErr <- uiServer.Start(*httpFlag)
+	}()
+
+	serverStopped := false
+	if !*noBrowserFlag {
+		time.Sleep(800 * time.Millisecond)
+		openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag), sigChan)
+	} else {
+		select {
+		case sig := <-sigChan:
 			log.Printf("[Client] Received signal %v, disconnecting...", sig)
-		} else {
-			select {
-			case sig := <-sigChan:
-				log.Printf("[Client] Received signal %v, disconnecting...", sig)
-			case <-windowClosed:
-				log.Printf("[Ethify] Desktop window closed; shutting down.")
+		case err := <-serverErr:
+			serverStopped = true
+			if err != nil {
+				log.Printf("[Client] Dashboard server failed: %v", err)
 			}
 		}
-		_ = engine.Disconnect()
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shutdownCancel()
-		if err := uiServer.Shutdown(shutdownCtx); err != nil {
-			log.Printf("[Client] Dashboard shutdown failed: %v", err)
+	}
+
+	if err := engine.Disconnect(); err != nil {
+		log.Printf("[Client] Disconnect on shutdown failed: %v", err)
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := uiServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("[Client] Dashboard shutdown failed: %v", err)
+	}
+	cancel()
+	if !serverStopped {
+		if err := <-serverErr; err != nil {
+			log.Printf("UI server failed: %v", err)
 		}
-		cancel()
-	}()
+	}
 
 	log.Printf("==================================================")
 	log.Printf("  Ethify v%s", version)
@@ -211,7 +213,4 @@ func main() {
 	log.Printf("  [Notice] Educational & network research use only.")
 	log.Printf("==================================================")
 
-	if err := uiServer.Start(*httpFlag); err != nil {
-		log.Fatalf("UI server failed: %v", err)
-	}
 }

@@ -4,11 +4,11 @@
 
 ## Platform
 
-Windows desktop application
+adaptive
 
 ## Users
 
-Windows users who want to manage downloads and route traffic across Wi-Fi and Ethernet, with clear visibility into which adapters and processes are using bandwidth.
+Desktop users on Windows, Linux, and macOS who want to manage downloads and route traffic across Wi-Fi and Ethernet, with clear visibility into which adapters and processes are using bandwidth.
 
 ## Product Purpose
 
@@ -20,17 +20,17 @@ Ethify focuses on practical controls and transparent network behavior: show meas
 
 ## Operating Context
 
-Ethify runs as a native Windows desktop window containing its local web dashboard. The Go client hosts the dashboard on `127.0.0.1:18889`; the WebView2 runtime renders it. System-wide routing requires elevation and is off unless deliberately enabled.
+Ethify runs as a native desktop window on Windows, Linux, and macOS. The Go client hosts the dashboard locally, and the platform's embedded web view renders it (WebView2 on Windows, WebKit on macOS, and WebKitGTK on Linux). Linux builds require GTK and WebKitGTK development libraries. System-wide routing requires elevation or equivalent privileges and is off unless deliberately enabled.
 
 ## Capabilities and Constraints
 
 - Multi-adapter HTTP(S) downloads using parallel byte-range requests when the server supports ranges and is reachable over the selected adapters.
 - Pause, resume, and persisted download state for supported HTTP downloads and torrents.
 - A local multi-adapter proxy that distributes separate TCP connections across selected adapters.
-- Per-adapter and process-level traffic measurements from Windows network counters.
-- An optional Windows IPv4 router that distributes separate outbound flows across active physical adapters.
+- Per-adapter traffic measurements where native platform counters are supported; per-process measurements are currently Windows-specific.
+- Optional system routing where a platform backend is available; routing distributes separate outbound flows across active physical adapters.
 - Chromium browser-extension support for handing supported downloads to Ethify.
-- A Windows WebView2 desktop window with Ethify name and icon; Windows WebView2 Runtime is required.
+- A frameless native desktop window, system tray, notifications, and native file dialogs on supported desktop platforms.
 - No claim that a single arbitrary connection (such as one Steam transfer) is bonded across links; a compatible multipath relay is required for that behavior.
 
 ## Brand Commitments
@@ -42,7 +42,7 @@ Ethify runs as a native Windows desktop window containing its local web dashboar
 ## Evidence on Hand
 
 - Ethify application artwork and Windows icon in `assets/`.
-- Windows desktop window and application manifest in `cmd/ethify-client/` and `assets/`.
+- Native desktop shell in `cmd/ethify-client/` and application artwork in `assets/`.
 - Local dashboard endpoints for status, downloads, torrents, traffic, adapters, and routing.
 
 ## Product Principles

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 type Link = {
   interfaceIndex: number;
@@ -25,6 +25,7 @@ type Download = {
   id: string;
   name: string;
   state: string;
+  source: string;
   location: string;
   size: number;
   downloaded: number;
@@ -39,6 +40,7 @@ type TorrentDownload = {
   id: string;
   name: string;
   state: string;
+  source: string;
   location: string;
   size: number;
   downloaded: number;
@@ -54,7 +56,32 @@ type TorrentDownload = {
   files: TorrentFile[];
   trackers: string[];
   peerAddresses: string[];
+  dhtNodes: number;
 };
+
+type DesktopStatus = {
+  freeBytes: number;
+  dhtNodes: number;
+};
+
+type DesktopBridge = {
+  Minimize: () => void;
+  ToggleMaximize: () => void;
+  Hide: () => void;
+  Quit: () => void;
+  PickDirectory: () => Promise<string>;
+  PickTorrentFile: () => Promise<string>;
+  Notify: (title: string, message: string) => Promise<void>;
+};
+
+declare global {
+  interface Window {
+    go?: { main?: { DesktopBridge?: DesktopBridge } };
+    runtime?: {
+      EventsOn?: (event: string, callback: (action: string) => void) => (() => void) | void;
+    };
+  }
+}
 
 type TorrentFile = {
   index: number;
@@ -128,6 +155,7 @@ type ProcessTraffic = {
 
 type TrafficSample = {
   rates: Record<number, number>;
+  uploads: Record<number, number>;
 };
 
 type RouterAdapterLoad = {
@@ -307,6 +335,12 @@ function App() {
   const [selectedTorrentId, setSelectedTorrentId] = useState("");
   const [selectedDownloadId, setSelectedDownloadId] = useState("");
   const [activeTab, setActiveTab] = useState<"system" | "downloads" | "torrents">("system");
+  const [activeCategory, setActiveCategory] = useState("All Transfers");
+  const [openMenu, setOpenMenu] = useState("");
+  const [inspectorTab, setInspectorTab] = useState("General");
+  const [inspectorHeight, setInspectorHeight] = useState(188);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: "downloads" | "torrents"; id: string }>();
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>({ freeBytes: 0, dhtNodes: 0 });
   const [tunnel, setTunnel] = useState<TunnelStatus>({
     state: "disconnected",
     active: false,
@@ -339,6 +373,7 @@ function App() {
   const [trafficHistory, setTrafficHistory] = useState<TrafficSample[]>([]);
   const [url, setUrl] = useState("");
   const [downloadDialog, setDownloadDialog] = useState<{ url: string; name: string; size: number; supportsRange: boolean }>();
+  const [refreshAddressDialog, setRefreshAddressDialog] = useState<{ id: string; name: string; url: string }>();
   const [downloadSaveFolder, setDownloadSaveFolder] = useState("Downloads");
   const [torrentSource, setTorrentSource] = useState("");
   const [movingTransfer, setMovingTransfer] = useState<{ kind: "downloads" | "torrents"; id: string }>();
@@ -346,9 +381,11 @@ function App() {
   const [notice, setNotice] = useState("");
   const networkRefreshInFlight = useRef(false);
   const networkRefreshMounted = useRef(false);
+  const completionNotificationsReady = useRef(false);
+  const completedItems = useRef(new Set<string>());
   const proxySyncInFlight = useRef(false);
   const proxySyncSignature = useRef("");
-  const selectedNetworks = links.filter((link) => link.enabled);
+  const selectedNetworks = useMemo(() => links.filter((link) => link.enabled), [links]);
   const isTorrentDownloading = torrentTasks.some((task) =>
     task.state === "downloading" || task.state === "metadata" || task.state === "cancelling" || task.state === "resuming",
   );
@@ -380,13 +417,36 @@ function App() {
   const totalDownloadReceived = downloadTasks.reduce((total, task) => total + task.downloaded, 0);
   const selectedTorrent = torrentTasks.find((task) => task.id === selectedTorrentId) ?? torrentTasks[0];
   const selectedDownload = downloadTasks.find((task) => task.id === selectedDownloadId) ?? downloadTasks[0];
+  const visibleDownloadTasks = useMemo(() => {
+    const category = activeCategory.toLowerCase();
+    return downloadTasks.filter((task) => {
+      if (category === "downloading") return ["downloading", "cancelling", "resuming"].includes(task.state);
+      if (category === "completed") return task.state === "completed";
+      if (category === "queued") return ["queued", "paused"].includes(task.state);
+      if (["programs", "videos", "compressed", "music", "documents"].includes(category)) {
+        const extension = task.name.split(".").pop()?.toLowerCase() ?? "";
+        const extensions: Record<string, string[]> = {
+          programs: ["exe", "msi", "app", "deb", "rpm", "dmg", "pkg"],
+          videos: ["mp4", "mkv", "mov", "avi", "webm", "m3u8"],
+          compressed: ["zip", "7z", "rar", "gz", "tar", "bz2"],
+          music: ["mp3", "m4a", "flac", "wav", "ogg", "aac"],
+          documents: ["pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx"],
+        };
+        return extensions[category]?.includes(extension) ?? false;
+      }
+      return true;
+    });
+  }, [activeCategory, downloadTasks]);
 
   useEffect(() => {
     if (!systemTraffic.supported) return;
     const rates = Object.fromEntries(
       systemTraffic.adapters.map((adapter) => [adapter.interfaceIndex, adapter.downRateBps]),
     );
-    setTrafficHistory((current) => [...current, { rates }].slice(-60));
+    const uploads = Object.fromEntries(
+      systemTraffic.adapters.map((adapter) => [adapter.interfaceIndex, adapter.upRateBps]),
+    );
+    setTrafficHistory((current) => [...current, { rates, uploads }].slice(-60));
   }, [systemTraffic]);
 
   const refreshNetworks = useCallback(async (manual = false) => {
@@ -499,6 +559,14 @@ function App() {
         if (active) setNotice(error instanceof Error ? error.message : "Could not read system network speeds.");
       }
     };
+    const refreshDesktopStatus = async () => {
+      try {
+        const status = await api<DesktopStatus>("/api/desktop/status");
+        if (active) setDesktopStatus(status);
+      } catch (error) {
+        if (active) setNotice(error instanceof Error ? error.message : "Could not read desktop status.");
+      }
+    };
     void refreshNetworks();
     void refreshDownloads();
     void refreshTorrents();
@@ -506,6 +574,7 @@ function App() {
     void refreshLocalProxy();
     void refreshSystemProxy();
     void refreshSystemTraffic();
+    void refreshDesktopStatus();
     const timer = window.setInterval(() => {
       void refreshDownloads();
       void refreshTorrents();
@@ -513,6 +582,7 @@ function App() {
       void refreshLocalProxy();
       void refreshSystemProxy();
       void refreshSystemTraffic();
+      void refreshDesktopStatus();
     }, 1000);
     const networkTimer = window.setInterval(() => void refreshNetworks(), 3000);
     return () => {
@@ -655,11 +725,31 @@ function App() {
     }
   }
 
-  async function queueTorrent(event: FormEvent<HTMLFormElement>) {
+  async function submitRefreshedAddress(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const source = torrentSource.trim();
+    if (!refreshAddressDialog) return;
+    try {
+      const updated = await api<Download>("/api/downloads/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: refreshAddressDialog.id,
+          url: refreshAddressDialog.url,
+          interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
+        }),
+      });
+      setDownloadTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
+      setDownload(updated);
+      setRefreshAddressDialog(undefined);
+      setNotice(`Refreshed the address and resumed ${updated.name}.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not refresh the download address.");
+    }
+  }
+
+  async function addTorrentSource(source: string) {
     if (!source) {
-      setNotice("Paste a magnet link or a direct HTTP(S) .torrent URL.");
+      setNotice("Choose a .torrent file or enter a magnet link or direct HTTP(S) .torrent URL.");
       return;
     }
     if (selectedNetworks.length < 1) {
@@ -682,6 +772,25 @@ function App() {
         : `Added ${created.name || "torrent"} using ${created.networks[0]}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not start the torrent download.");
+    }
+  }
+
+  async function queueTorrent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await addTorrentSource(torrentSource.trim());
+  }
+
+  async function browseTorrentFile() {
+    try {
+      const path = await window.go?.main?.DesktopBridge?.PickTorrentFile();
+      if (!path) return;
+      const normalized = path.replace(/\\/g, "/");
+      const fileURL = /^[A-Za-z]:\//.test(normalized)
+        ? `file:///${encodeURI(normalized)}`
+        : `file://${encodeURI(normalized)}`;
+      await addTorrentSource(fileURL);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not open a torrent file.");
     }
   }
 
@@ -781,10 +890,15 @@ function App() {
 
   async function browseMoveDestination() {
     try {
-      const result = await api<{ path: string }>("/api/select-transfer-folder", {
-        method: "POST",
-      });
-      setMoveDestination(result.path);
+      const nativePath = await window.go?.main?.DesktopBridge?.PickDirectory();
+      if (nativePath) {
+        setMoveDestination(nativePath);
+      } else if (!window.go?.main?.DesktopBridge) {
+        const result = await api<{ path: string }>("/api/select-transfer-folder", {
+          method: "POST",
+        });
+        setMoveDestination(result.path);
+      }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not choose a folder.");
     }
@@ -971,36 +1085,265 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    const runtime = window.runtime;
+    if (!runtime?.EventsOn) return;
+    const unbind = runtime.EventsOn("ethify:tray-action", (action) => {
+      if (action === "pause-all") {
+        for (const task of downloadTasks) {
+          if (["downloading", "cancelling"].includes(task.state)) void cancelDownload(task.id);
+        }
+        for (const task of torrentTasks) {
+          if (["metadata", "downloading"].includes(task.state)) void cancelTorrent(task.id);
+        }
+      } else if (action === "resume-all") {
+        for (const task of downloadTasks) if (task.canResume) void resumeDownload(task.id);
+        for (const task of torrentTasks) if (task.canResume) void resumeTorrent(task.id);
+      }
+    });
+    return typeof unbind === "function" ? unbind : undefined;
+  }, [downloadTasks, torrentTasks, selectedNetworks]);
+
+  useEffect(() => {
+    if (!completionNotificationsReady.current) {
+      downloadTasks.filter((task) => task.state === "completed").forEach((task) => completedItems.current.add(task.id));
+      torrentTasks.filter((task) => task.state === "completed").forEach((task) => completedItems.current.add(task.id));
+      completionNotificationsReady.current = true;
+      return;
+    }
+    const completed = [
+      ...downloadTasks.filter((task) => task.state === "completed").map((task) => ({ id: task.id, name: task.name })),
+      ...torrentTasks.filter((task) => task.state === "completed").map((task) => ({ id: task.id, name: task.name })),
+    ];
+    for (const item of completed) {
+      if (completedItems.current.has(item.id)) continue;
+      completedItems.current.add(item.id);
+      void window.go?.main?.DesktopBridge?.Notify("Transfer complete", item.name).catch((error: unknown) => {
+        setNotice(error instanceof Error ? error.message : "Could not show a desktop notification.");
+      });
+    }
+  }, [downloadTasks, torrentTasks]);
+
+  useEffect(() => {
+    function handleShortcuts(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const isEditing = target?.matches("input, textarea, select, [contenteditable='true']");
+      if ((event.ctrlKey && ["p", "s", "r"].includes(event.key.toLowerCase())) || event.key === "F5") {
+        event.preventDefault();
+        return;
+      }
+      if (isEditing) return;
+      if (event.ctrlKey && event.key.toLowerCase() === "u") {
+        event.preventDefault();
+        setActiveTab("downloads");
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(), 0);
+      } else if (event.ctrlKey && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        setActiveTab("torrents");
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Magnet link or torrent URL"]')?.focus(), 0);
+      } else if (event.key === "Escape") {
+        setOpenMenu("");
+        setContextMenu(undefined);
+      }
+    }
+    window.addEventListener("keydown", handleShortcuts);
+    return () => window.removeEventListener("keydown", handleShortcuts);
+  }, []);
+
+  async function runMenuCommand(command: string) {
+    setOpenMenu("");
+    switch (command) {
+      case "add-url":
+        setActiveTab("downloads");
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(), 0);
+        break;
+      case "add-torrent":
+        setActiveTab("torrents");
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Magnet link or torrent URL"]')?.focus(), 0);
+        break;
+      case "resume-all":
+        for (const task of downloadTasks) if (task.canResume) void resumeDownload(task.id);
+        for (const task of torrentTasks) if (task.canResume) void resumeTorrent(task.id);
+        break;
+      case "pause-all":
+        for (const task of downloadTasks) {
+          if (["downloading", "cancelling"].includes(task.state)) void cancelDownload(task.id);
+        }
+        for (const task of torrentTasks) {
+          if (["metadata", "downloading"].includes(task.state)) void cancelTorrent(task.id);
+        }
+        break;
+      case "stop-selected":
+      case "remove-selected":
+        if (selectedDownload) void stopTransfer("downloads", selectedDownload.id);
+        else if (selectedTorrent) void stopTransfer("torrents", selectedTorrent.id);
+        break;
+      case "system":
+        setActiveTab("system");
+        break;
+      case "downloads":
+        setActiveTab("downloads");
+        break;
+      case "torrents":
+        setActiveTab("torrents");
+        break;
+      case "about":
+        setNotice("Ethify · Multi-adapter download manager");
+        break;
+      case "quit":
+        window.go?.main?.DesktopBridge?.Quit();
+        break;
+      default:
+        setNotice("Settings are available in the System-wide panel.");
+    }
+  }
+
+  function showTransferContextMenu(event: MouseEvent, kind: "downloads" | "torrents", id: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 220), y: Math.min(event.clientY, window.innerHeight - 360), kind, id });
+  }
+
+  function startInspectorResize(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = inspectorHeight;
+    const move = (pointerEvent: PointerEvent) => {
+      setInspectorHeight(Math.max(120, Math.min(420, startHeight + startY - pointerEvent.clientY)));
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop, { once: true });
+  }
+
+  async function runContextAction(action: string) {
+    if (!contextMenu) return;
+    const { kind, id } = contextMenu;
+    const task = kind === "downloads"
+      ? downloadTasks.find((item) => item.id === id)
+      : torrentTasks.find((item) => item.id === id);
+    setContextMenu(undefined);
+    if (!task) return;
+    switch (action) {
+      case "open":
+        await openTransfer(kind, id, "open");
+        break;
+      case "folder":
+        await openTransfer(kind, id, "open-folder");
+        break;
+      case "resume":
+        if (kind === "downloads") await resumeDownload(id);
+        else await resumeTorrent(id);
+        break;
+      case "pause":
+        if (kind === "downloads") await cancelDownload(id);
+        else await cancelTorrent(id);
+        break;
+      case "stop":
+      case "remove":
+        await stopTransfer(kind, id);
+        break;
+      case "copy":
+        try {
+          await navigator.clipboard.writeText(task.source);
+          setNotice("Transfer link copied.");
+        } catch (error) {
+          setNotice(error instanceof Error ? error.message : "Could not copy the transfer link.");
+        }
+        break;
+      case "properties":
+        setInspectorTab("General");
+        break;
+      case "refresh":
+        if (kind !== "downloads") {
+          setNotice("Address refresh is available for HTTP downloads only.");
+        } else {
+          setRefreshAddressDialog({ id, name: task.name, url: task.source });
+        }
+        break;
+      case "up":
+      case "down":
+        setNotice("Queue order controls are not available while transfers start immediately.");
+        break;
+    }
+  }
+
   return (
-    <main className="app-shell" data-active-tab={activeTab}>
+    <main
+      className="app-shell"
+      data-active-tab={activeTab}
+      onClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest(".desktop-menu")) setOpenMenu("");
+        if (!target.closest(".desktop-context-menu")) setContextMenu(undefined);
+      }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <header className="topbar">
-        <a className="brand" href="#" aria-label="Ethify home">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 64 64" fill="none">
-              <path d="M47 13H25a12 12 0 0 0-12 12v14a12 12 0 0 0 12 12h22M14 32h27" />
-              <circle cx="43" cy="32" r="3" />
-            </svg>
-          </span>
-          <span>Ethify</span>
-        </a>
-        <div className="topbar-right">
-          <span className={`admin-badge ${tunnel.localRouter.elevated ? "ready" : ""}`}>
-            <span className="admin-shield">✓</span>
-            {tunnel.localRouter.elevated ? "ADMIN READY" : "ADMIN REQUIRED"}
-          </span>
-          <span className={`router-badge ${tunnel.localRouter.active ? "active" : ""}`}>
-            {tunnel.localRouter.active ? "ACTIVE · WINTUN" : "ROUTER OFF"}
-          </span>
+        <div className="desktop-titlebar">
+          <div className="titlebar-drag">
+            <a className="brand" href="#" aria-label="Ethify home">
+              <span className="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M47 13H25a12 12 0 0 0-12 12v14a12 12 0 0 0 12 12h22M14 32h27" />
+                  <circle cx="43" cy="32" r="3" />
+                </svg>
+              </span>
+              <span>Ethify</span>
+            </a>
+            <span className="titlebar-caption">Internet manager</span>
+          </div>
+          <div className="topbar-right">
+            <span className={`router-badge ${tunnel.localRouter.active ? "active" : ""}`}>
+              {tunnel.localRouter.active ? "ROUTER ACTIVE" : "ROUTER OFF"}
+            </span>
+          </div>
+          <div className="window-controls" aria-label="Window controls">
+            <button aria-label="Minimize" onClick={() => window.go?.main?.DesktopBridge?.Minimize()} type="button">−</button>
+            <button aria-label="Maximize or restore" onClick={() => window.go?.main?.DesktopBridge?.ToggleMaximize()} type="button">□</button>
+            <button aria-label="Close to tray" className="close-window" onClick={() => window.go?.main?.DesktopBridge?.Hide()} type="button">×</button>
+          </div>
         </div>
+        <nav className="desktop-menubar" aria-label="Application menu">
+          {[
+            { label: "File", items: [["Add URL", "add-url"], ["Add Torrent", "add-torrent"], ["Quit", "quit"]] },
+            { label: "Tasks", items: [["Resume All", "resume-all"], ["Pause All", "pause-all"], ["Stop Selected", "stop-selected"], ["Remove Selected", "remove-selected"]] },
+            { label: "Torrents", items: [["Add Torrent", "add-torrent"], ["Resume All", "resume-all"], ["Pause All", "pause-all"]] },
+            { label: "View", items: [["All Transfers", "downloads"], ["System-wide Router", "system"], ["Torrents", "torrents"]] },
+            { label: "Options", items: [["Speed Limiter", "settings"], ["Settings", "settings"]] },
+            { label: "Help", items: [["About Ethify", "about"]] },
+          ].map((menu) => (
+            <div className="desktop-menu" key={menu.label}>
+              <button
+                aria-expanded={openMenu === menu.label}
+                className={openMenu === menu.label ? "menu-open" : ""}
+                onClick={() => setOpenMenu((current) => current === menu.label ? "" : menu.label)}
+                type="button"
+              >{menu.label}</button>
+              {openMenu === menu.label && (
+                <div className="desktop-menu-popover" role="menu">
+                  {menu.items.map(([label, command]) => (
+                    <button key={label} onClick={() => void runMenuCommand(command)} role="menuitem" type="button">{label}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </nav>
         <div className="transfer-toolbar" role="toolbar" aria-label="Transfer quick actions">
           <button className="toolbar-button" onClick={() => { setActiveTab("downloads"); document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(); }} type="button">Add URL</button>
-          <button className="toolbar-button" onClick={() => { setActiveTab("torrents"); document.querySelector<HTMLInputElement>('[aria-label="Magnet link or torrent URL"]')?.focus(); }} type="button">Add Torrent</button>
+          <button className="toolbar-button" onClick={() => setActiveTab("torrents")} type="button">Add Torrent</button>
           <button className="toolbar-button" disabled={!selectedDownload?.canResume} onClick={() => selectedDownload && void resumeDownload(selectedDownload.id)} type="button">Resume</button>
           <button className="toolbar-button" disabled={!selectedDownload || selectedDownload.state !== "downloading"} onClick={() => selectedDownload && void cancelDownload(selectedDownload.id)} type="button">Pause</button>
           <button className="toolbar-button danger" disabled={!selectedDownload} onClick={() => selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button">Stop</button>
           <button className="toolbar-button" disabled={!selectedDownload} onClick={() => selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button">Remove</button>
-          <button className="toolbar-button" onClick={() => setNotice("Use the adapter controls to set a per-adapter speed cap.")} type="button">Speed Limiter</button>
-          <button className="toolbar-button" onClick={() => setNotice("Settings are available in the System-wide panel.")} type="button">Settings</button>
+          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button">Up</button>
+          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button">Down</button>
+          <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button">Speed Limiter</button>
+          <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button">Options</button>
         </div>
       </header>
 
@@ -1035,25 +1378,54 @@ function App() {
         </div>
       )}
 
+      {refreshAddressDialog && (
+        <div className="download-confirm-backdrop" role="presentation">
+          <form className="download-confirm-modal refresh-address-modal" onSubmit={(event) => void submitRefreshedAddress(event)}>
+            <div className="download-confirm-heading">
+              <div><p className="eyebrow">REFRESH ADDRESS</p><h2>{refreshAddressDialog.name}</h2></div>
+              <button className="quiet-button" onClick={() => setRefreshAddressDialog(undefined)} type="button">Cancel</button>
+            </div>
+            <label className="refresh-address-field">
+              <span>Replacement HTTP(S) URL</span>
+              <input autoFocus onChange={(event) => setRefreshAddressDialog({ ...refreshAddressDialog, url: event.target.value })} required type="url" value={refreshAddressDialog.url} />
+            </label>
+            <p className="refresh-address-note">Ethify verifies the file size and server validator before resuming the existing partial download.</p>
+            <div className="download-confirm-actions">
+              <button className="primary-button" disabled={selectedNetworks.length === 0} type="submit">Verify &amp; Resume</button>
+            </div>
+          </form>
+        </div>
+      )}
+
       <div className="dashboard-layout">
         <nav className="sidebar-nav" aria-label="Dashboard sections" role="tablist" aria-orientation="vertical">
-          <button className="sidebar-tab" onClick={() => setActiveTab("downloads")} role="tab" aria-selected={activeTab === "downloads"} type="button"><span>All Transfers</span></button>
-          <button className="sidebar-tab" onClick={() => setActiveTab("downloads")} role="tab" type="button"><span>Downloading</span></button>
-          <button className="sidebar-tab" onClick={() => setActiveTab("downloads")} role="tab" type="button"><span>Completed</span></button>
-          <button className="sidebar-tab" onClick={() => setActiveTab("downloads")} role="tab" type="button"><span>Queued</span></button>
+          {["All Transfers", "Downloading", "Completed", "Queued"].map((category) => (
+            <button
+              aria-selected={activeTab === "downloads" && activeCategory === category}
+              className={`sidebar-tab ${activeTab === "downloads" && activeCategory === category ? "active" : ""}`}
+              key={category}
+              onClick={() => { setActiveTab("downloads"); setActiveCategory(category); }}
+              role="tab"
+              type="button"
+            ><span>{category}</span><small>{category === "All Transfers" ? downloadTasks.length : category === "Downloading" ? activeDownloadCount : category === "Completed" ? downloadTasks.filter((task) => task.state === "completed").length : downloadTasks.filter((task) => ["queued", "paused"].includes(task.state)).length}</small></button>
+          ))}
           <span className="sidebar-divider" />
           {["Programs", "Videos", "Compressed", "Music", "Documents"].map((category) => (
-            <button className="sidebar-tab" onClick={() => setNotice(`${category} category selected.`)} role="tab" type="button" key={category}><span>{category}</span></button>
+            <button
+              aria-selected={activeTab === "downloads" && activeCategory === category}
+              className={`sidebar-tab ${activeTab === "downloads" && activeCategory === category ? "active" : ""}`}
+              onClick={() => { setActiveTab("downloads"); setActiveCategory(category); }}
+              role="tab"
+              type="button"
+              key={category}
+            ><span>{category}</span></button>
           ))}
           <span className="sidebar-divider" />
           <button className={`sidebar-tab ${activeTab === "system" ? "active" : ""}`} onClick={() => setActiveTab("system")} role="tab" aria-selected={activeTab === "system"} type="button">
-            <Icon name="ethernet" size={18} /><span>System-wide</span>
-          </button>
-          <button className={`sidebar-tab ${activeTab === "downloads" ? "active" : ""}`} onClick={() => setActiveTab("downloads")} role="tab" aria-selected={activeTab === "downloads"} type="button">
-            <Icon name="download" size={18} /><span>Downloads</span>
+            <Icon name="ethernet" size={18} /><span>System-wide Multi-WAN Router</span>
           </button>
           <button className={`sidebar-tab ${activeTab === "torrents" ? "active" : ""}`} onClick={() => setActiveTab("torrents")} role="tab" aria-selected={activeTab === "torrents"} type="button">
-            <Icon name="link" size={18} /><span>Torrents</span>
+            <Icon name="link" size={18} /><span>Torrents</span><small>{torrentTasks.length}</small>
           </button>
         </nav>
         <div className="dashboard-content">
@@ -1391,7 +1763,7 @@ function App() {
           <p className="subheading">Queue direct HTTP(S) downloads on one adapter, or select two or more to combine links.</p>
         </div>
       </section>
-      <div className="downloads-panel">
+      <div className="downloads-panel downloads-entry-panel">
       {systemTraffic.networkBindingNote && (
         <p className="notice" role="status">{systemTraffic.networkBindingNote}</p>
       )}
@@ -1447,6 +1819,7 @@ function App() {
           <button className="primary-button" disabled={selectedNetworks.length < 1} type="submit">
             <Icon name="plus" size={17} />Add torrent
           </button>
+          <button className="quiet-button" disabled={selectedNetworks.length < 1} onClick={() => void browseTorrentFile()} type="button">Browse .torrent</button>
         </form>
         {notice && <p className="notice" role="status">{notice}</p>}
         <div className="transfer-table-wrap">
@@ -1456,7 +1829,12 @@ function App() {
               {torrentTasks.map((task) => {
                 const busy = ["metadata", "downloading", "cancelling", "resuming", "moving"].includes(task.state);
                 return (
-                  <tr className={selectedTorrent?.id === task.id ? "selected" : ""} key={task.id}>
+                  <tr
+                    className={selectedTorrent?.id === task.id ? "selected" : ""}
+                    key={task.id}
+                    onClick={() => setSelectedTorrentId(task.id)}
+                    onContextMenu={(event) => showTransferContextMenu(event, "torrents", task.id)}
+                  >
                     <td>
                       <button className="transfer-name" onClick={() => setSelectedTorrentId(task.id)} type="button">{task.name || "Fetching metadata"}</button>
                       {task.error && <small className="download-error">{task.error}</small>}
@@ -1553,7 +1931,7 @@ function App() {
       </section>
       </div>
 
-      <div className="downloads-panel">
+      <div className="downloads-panel downloads-queue-panel">
       <section className="speed-card" aria-label="Ethify managed transfer speed">
         <div className="speed-summary">
           <div className="link-speeds">
@@ -1735,10 +2113,15 @@ function App() {
             <table className="transfer-table download-table">
               <thead><tr><th>File name</th><th>Size</th><th>Status</th><th>Progress</th><th>Transfer rate</th><th>Time left</th><th>Actions</th></tr></thead>
               <tbody>
-                {downloadTasks.map((task) => {
+                {visibleDownloadTasks.map((task) => {
                   const busy = ["downloading", "cancelling", "resuming", "moving"].includes(task.state);
                   return (
-                    <tr className={selectedDownload?.id === task.id ? "selected" : ""} key={task.id}>
+                    <tr
+                      className={selectedDownload?.id === task.id ? "selected" : ""}
+                      key={task.id}
+                      onClick={() => setSelectedDownloadId(task.id)}
+                      onContextMenu={(event) => showTransferContextMenu(event, "downloads", task.id)}
+                    >
                       <td>
                         <button className="transfer-name" onClick={() => setSelectedDownloadId(task.id)} type="button">{task.name}</button>
                         {task.error && <small className="download-error">{task.error}</small>}
@@ -1778,7 +2161,7 @@ function App() {
                     </tr>
                   );
                 })}
-                {downloadTasks.length === 0 && <tr><td className="transfer-empty" colSpan={7}>No downloads in the queue yet.</td></tr>}
+                {visibleDownloadTasks.length === 0 && <tr><td className="transfer-empty" colSpan={7}>No transfers match this category.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -1798,8 +2181,131 @@ function App() {
         <span>The local router distributes separate IPv4 flows, not a single Steam connection; IPv6 traffic is not routed through it.</span>
         <span>Ethify · Owned by A2L · Made by A2L</span>
       </footer>
+      {contextMenu && (
+        <div
+          className="desktop-context-menu"
+          onClick={(event) => event.stopPropagation()}
+          role="menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+        >
+          {(() => {
+            const task = contextMenu.kind === "downloads"
+              ? downloadTasks.find((item) => item.id === contextMenu.id)
+              : torrentTasks.find((item) => item.id === contextMenu.id);
+            if (!task) return null;
+            const active = ["downloading", "metadata", "cancelling", "resuming"].includes(task.state);
+            return [
+              ["Open File", "open", task.state !== "completed" && task.downloaded === 0],
+              ["Open Containing Folder", "folder", false],
+              ["Resume", "resume", !task.canResume],
+              ["Pause", "pause", !active],
+              ["Stop", "stop", !active],
+              ["Move Up in Queue", "up", true],
+              ["Move Down in Queue", "down", true],
+              ["Refresh Download Address", "refresh", contextMenu.kind !== "downloads" || !["paused", "failed"].includes(task.state)],
+              ["Copy Link / Magnet", "copy", false],
+              ["Properties", "properties", false],
+              ["Remove", "remove", false],
+            ].map(([label, action, disabled]) => (
+              <button
+                disabled={Boolean(disabled)}
+                key={String(action)}
+                onClick={() => void runContextAction(String(action))}
+                role="menuitem"
+                title={action === "up" || action === "down" ? "Transfers currently start immediately; queue ordering is unavailable." : undefined}
+                type="button"
+              >{label}</button>
+            ));
+          })()}
+        </div>
+      )}
+      <div
+        aria-label="Resize transfer inspector"
+        className="inspector-splitter"
+        onPointerDown={startInspectorResize}
+        role="separator"
+      />
+      <section className="desktop-inspector" style={{ height: inspectorHeight }} aria-label="Transfer inspector">
+        <div className="inspector-heading">
+          <strong>{activeTab === "torrents" ? selectedTorrent?.name || "Torrent inspector" : selectedDownload?.name || "Transfer inspector"}</strong>
+          <div className="inspector-tabs" role="tablist" aria-label="Transfer details">
+            {["General", "Segments / Chunks", "Files", "Trackers", "Peers", "Speed graph"].map((tab) => (
+              <button
+                aria-selected={inspectorTab === tab}
+                className={inspectorTab === tab ? "active" : ""}
+                key={tab}
+                onClick={() => setInspectorTab(tab)}
+                role="tab"
+                type="button"
+              >{tab}</button>
+            ))}
+          </div>
+        </div>
+        <div className="inspector-body">
+          {inspectorTab === "General" && (
+            <div className="inspector-general">
+              <div><small>STATUS</small><strong>{activeTab === "torrents" ? selectedTorrent?.state ?? "—" : selectedDownload?.state ?? "—"}</strong></div>
+              <div><small>SIZE / PROGRESS</small><strong>{activeTab === "torrents" ? `${fileSize(selectedTorrent?.downloaded ?? 0)} / ${fileSize(selectedTorrent?.size ?? 0)}` : `${fileSize(selectedDownload?.downloaded ?? 0)} / ${fileSize(selectedDownload?.size ?? 0)}`}</strong></div>
+              <div><small>TRANSFER RATE</small><strong>{speed(activeTab === "torrents" ? selectedTorrent?.speedBps ?? 0 : selectedDownload?.speedBps ?? 0)}</strong></div>
+              <div><small>LOCATION</small><strong title={activeTab === "torrents" ? selectedTorrent?.location : selectedDownload?.location}>{activeTab === "torrents" ? selectedTorrent?.location ?? "—" : selectedDownload?.location ?? "—"}</strong></div>
+            </div>
+          )}
+          {inspectorTab === "Segments / Chunks" && (
+            <div className="inspector-segments">
+              {activeTab === "torrents" && selectedTorrent ? (
+                <div className="inspector-piece-bar"><span style={{ width: `${selectedTorrent.piecesTotal ? 100 * selectedTorrent.piecesComplete / selectedTorrent.piecesTotal : 0}%` }} /><small>{selectedTorrent.piecesComplete} / {selectedTorrent.piecesTotal} pieces</small></div>
+              ) : selectedDownload?.networks.length ? selectedDownload.networks.map((network) => (
+                <div className="inspector-segment" key={network.interfaceIndex}>
+                  <strong>{network.name}</strong><div><span style={{ width: `${selectedDownload.size ? 100 * network.downloaded / selectedDownload.size : 0}%` }} /></div>
+                  <small>{fileSize(network.downloaded)} · {speed(network.speedBps)}</small>
+                </div>
+              )) : <p>No segment activity for this transfer.</p>}
+            </div>
+          )}
+          {inspectorTab === "Files" && (
+            <div className="inspector-list">
+              {selectedTorrent?.files.length ? selectedTorrent.files.map((file) => (
+                <label key={file.index}><input checked={file.downloading} onChange={(event) => void api<{ success: boolean }>("/api/torrents/selection", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ id: selectedTorrent.id, indices: [file.index], downloading: event.target.checked }),
+                }).catch((error) => setNotice(error instanceof Error ? error.message : "Could not change torrent file selection."))} type="checkbox" /><span>{file.path}</span><small>{fileSize(file.downloaded)} / {fileSize(file.size)}</small></label>
+              )) : <p>File selection is available for torrents with resolved metadata.</p>}
+            </div>
+          )}
+          {inspectorTab === "Trackers" && (
+            <div className="inspector-list">
+              {selectedTorrent?.trackers.length ? selectedTorrent.trackers.map((tracker) => <div key={tracker}>{tracker}</div>) : <p>No tracker information available for the selected torrent.</p>}
+            </div>
+          )}
+          {inspectorTab === "Peers" && (
+            <div className="inspector-list">
+              {selectedTorrent?.peerAddresses.length ? selectedTorrent.peerAddresses.map((peer) => <div key={peer}>{peer}</div>) : <p>No peers are currently reported for the selected torrent.</p>}
+            </div>
+          )}
+          {inspectorTab === "Speed graph" && (
+            <div className="inspector-speed-graph">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Download and upload speeds over the last minute">
+                <path d="M0 25H100M0 50H100M0 75H100" />
+                <path className="download-line" d={trafficPath(trafficHistory.map((sample) => Object.values(sample.rates).reduce((total, rate) => total + rate, 0)), Math.max(1, ...trafficHistory.flatMap((sample) => Object.values(sample.rates))))} />
+                <path className="upload-line" d={trafficPath(trafficHistory.map((sample) => Object.values(sample.uploads).reduce((total, rate) => total + rate, 0)), Math.max(1, ...trafficHistory.flatMap((sample) => Object.values(sample.uploads))))} />
+              </svg>
+              <span><i className="download-legend" />Download {speed(systemDownloadSpeed)}</span>
+              <span><i className="upload-legend" />Upload {speed(systemUploadSpeed)}</span>
+            </div>
+          )}
+        </div>
+      </section>
         </div>
       </div>
+      <footer className="desktop-statusbar">
+        <span>{activeDownloadCount + activeTorrentCount} active transfers</span>
+        <span>DHT {desktopStatus.dhtNodes > 0 ? `${desktopStatus.dhtNodes} nodes` : "waiting"}</span>
+        <span>Limits per adapter</span>
+        <span>↓ {speed(systemDownloadSpeed)}</span>
+        <span>↑ {speed(systemUploadSpeed)}</span>
+        <span className="status-disk">Free {fileSize(desktopStatus.freeBytes)}</span>
+      </footer>
     </main>
   );
 }

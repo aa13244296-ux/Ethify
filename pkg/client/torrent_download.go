@@ -12,12 +12,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/anacrolix/dht/v2"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/types"
@@ -29,6 +31,7 @@ type TorrentSnapshot struct {
 	ID             string                `json:"id"`
 	Name           string                `json:"name"`
 	State          string                `json:"state"`
+	Source         string                `json:"source"`
 	Location       string                `json:"location"`
 	Size           int64                 `json:"size"`
 	Downloaded     int64                 `json:"downloaded"`
@@ -44,6 +47,7 @@ type TorrentSnapshot struct {
 	Files          []TorrentFileSnapshot `json:"files"`
 	Trackers       []string              `json:"trackers"`
 	PeerAddresses  []string              `json:"peerAddresses"`
+	DHTNodes       int                   `json:"dhtNodes"`
 }
 
 type TorrentFileSnapshot struct {
@@ -115,7 +119,11 @@ func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndi
 	m.mu.Unlock()
 	defer m.wg.Done()
 	source = strings.TrimSpace(source)
-	if !strings.HasPrefix(strings.ToLower(source), "magnet:") {
+	if strings.HasPrefix(strings.ToLower(source), "file:") {
+		if _, err := localTorrentPath(source); err != nil {
+			return TorrentSnapshot{}, err
+		}
+	} else if !strings.HasPrefix(strings.ToLower(source), "magnet:") {
 		parsed, err := url.ParseRequestURI(source)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return TorrentSnapshot{}, errors.New("enter a valid magnet link or HTTP(S) .torrent URL")
@@ -237,6 +245,21 @@ func addTorrentSource(ctx context.Context, client *torrent.Client, source string
 		}
 		return handle, nil
 	}
+	if strings.HasPrefix(strings.ToLower(source), "file:") {
+		path, err := localTorrentPath(source)
+		if err != nil {
+			return nil, err
+		}
+		info, err := metainfo.LoadFromFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read torrent file: %w", err)
+		}
+		handle, err := client.AddTorrent(info)
+		if err != nil {
+			return nil, fmt.Errorf("add torrent file: %w", err)
+		}
+		return handle, nil
+	}
 
 	httpClient, err := newBoundHTTPClient(network)
 	if err != nil {
@@ -276,6 +299,24 @@ func addTorrentSource(ctx context.Context, client *torrent.Client, source string
 		return nil, fmt.Errorf("add torrent metadata: %w", err)
 	}
 	return handle, nil
+}
+
+func localTorrentPath(source string) (string, error) {
+	parsed, err := url.Parse(source)
+	if err != nil || parsed.Scheme != "file" || (parsed.Host != "" && parsed.Host != "localhost") {
+		return "", errors.New("select a local .torrent file")
+	}
+	path, err := url.PathUnescape(parsed.Path)
+	if err != nil {
+		return "", fmt.Errorf("decode torrent file path: %w", err)
+	}
+	if runtime.GOOS == "windows" && len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+		path = path[1:]
+	}
+	if !strings.EqualFold(filepath.Ext(path), ".torrent") {
+		return "", errors.New("selected file must have a .torrent extension")
+	}
+	return filepath.Clean(filepath.FromSlash(path)), nil
 }
 
 func (m *TorrentManager) run(ctx context.Context, task *torrentTask) {
@@ -393,6 +434,7 @@ func (task *torrentTask) snapshot() TorrentSnapshot {
 	files := make([]TorrentFileSnapshot, 0)
 	trackers := make([]string, 0)
 	peerAddresses := make([]string, 0)
+	dhtNodes := 0
 	if task.torrent != nil && task.torrent.Info() != nil {
 		piecesComplete = task.torrent.Stats().PiecesComplete
 		piecesTotal = task.torrent.NumPieces()
@@ -421,11 +463,22 @@ func (task *torrentTask) snapshot() TorrentSnapshot {
 				peerAddresses = append(peerAddresses, peer.Addr.String())
 			}
 		}
+		for _, server := range task.client.DhtServers() {
+			switch stats := server.Stats().(type) {
+			case dht.ServerStats:
+				dhtNodes += stats.GoodNodes
+			case *dht.ServerStats:
+				if stats != nil {
+					dhtNodes += stats.GoodNodes
+				}
+			}
+		}
 	}
 	return TorrentSnapshot{
 		ID:             task.id,
 		Name:           task.name,
 		State:          task.state,
+		Source:         task.source,
 		Location:       location,
 		Size:           task.size,
 		Downloaded:     task.downloaded,
@@ -441,6 +494,7 @@ func (task *torrentTask) snapshot() TorrentSnapshot {
 		Files:          files,
 		Trackers:       trackers,
 		PeerAddresses:  peerAddresses,
+		DHTNodes:       dhtNodes,
 	}
 }
 

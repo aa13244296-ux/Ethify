@@ -60,6 +60,7 @@ type DownloadSnapshot struct {
 	ID         string                    `json:"id"`
 	Name       string                    `json:"name"`
 	State      string                    `json:"state"`
+	Source     string                    `json:"source"`
 	Location   string                    `json:"location"`
 	Size       int64                     `json:"size"`
 	Downloaded int64                     `json:"downloaded"`
@@ -1194,6 +1195,64 @@ func (m *DownloadManager) Resume(ctx context.Context, id string, interfaceIndice
 	return m.resumeWithNetworks(ctx, id, networks)
 }
 
+func (m *DownloadManager) RefreshAddress(ctx context.Context, id, rawURL string, interfaceIndices []int) (DownloadSnapshot, error) {
+	target, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+		return DownloadSnapshot{}, errors.New("enter a valid HTTP or HTTPS download URL")
+	}
+	networks, err := resolveDownloadNetworks(interfaceIndices)
+	if err != nil {
+		return DownloadSnapshot{}, err
+	}
+	m.mu.RLock()
+	task := m.tasks[id]
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return DownloadSnapshot{}, errors.New("download manager is closed")
+	}
+	if task == nil {
+		return DownloadSnapshot{}, errors.New("download not found")
+	}
+	task.mu.Lock()
+	if task.state != "paused" && task.state != "failed" {
+		state := task.state
+		task.mu.Unlock()
+		return DownloadSnapshot{}, fmt.Errorf("download is %s; pause it before refreshing its address", state)
+	}
+	oldTarget, oldETag, oldModified := task.target, task.etag, task.modified
+	headers := task.headers.Clone()
+	size := task.size
+	task.mu.Unlock()
+
+	probe, err := probeRangedURL(ctx, target, networks[0], headers)
+	if err != nil {
+		return DownloadSnapshot{}, fmt.Errorf("check refreshed address: %w", err)
+	}
+	if probe.size != size || !sameDownloadRepresentation(oldETag, oldModified, probe.etag, probe.lastModified) {
+		return DownloadSnapshot{}, errors.New("the refreshed address does not match the paused download")
+	}
+
+	task.mu.Lock()
+	if task.state != "paused" && task.state != "failed" {
+		state := task.state
+		task.mu.Unlock()
+		return DownloadSnapshot{}, fmt.Errorf("download changed to %s while refreshing its address", state)
+	}
+	task.target = target.String()
+	task.etag = probe.etag
+	task.modified = probe.lastModified
+	task.err = ""
+	task.mu.Unlock()
+	if err := task.persistResumeState(); err != nil {
+		task.mu.Lock()
+		task.target, task.etag, task.modified = oldTarget, oldETag, oldModified
+		task.mu.Unlock()
+		return DownloadSnapshot{}, err
+	}
+	return m.resumeWithNetworks(ctx, id, networks)
+}
+
 func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, networks []DownloadNetwork) (DownloadSnapshot, error) {
 	m.mu.RLock()
 	task := m.tasks[id]
@@ -1394,6 +1453,7 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 		ID:         task.id,
 		Name:       task.name,
 		State:      task.state,
+		Source:     task.target,
 		Location:   task.final,
 		Size:       task.size,
 		Downloaded: downloaded,

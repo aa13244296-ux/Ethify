@@ -124,6 +124,7 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/downloads/probe", u.handleDownloadProbe)
 	mux.HandleFunc("/api/downloads/cancel", u.handleCancelDownload)
 	mux.HandleFunc("/api/downloads/resume", u.handleResumeDownload)
+	mux.HandleFunc("/api/downloads/refresh", u.handleRefreshDownloadAddress)
 	mux.HandleFunc("/api/downloads/discard", u.handleDiscardDownload)
 	mux.HandleFunc("/api/downloads/action", u.handleDownloadAction)
 	mux.HandleFunc("/api/torrents", u.handleTorrents)
@@ -132,6 +133,7 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/torrents/discard", u.handleDiscardTorrent)
 	mux.HandleFunc("/api/torrents/selection", u.handleTorrentSelection)
 	mux.HandleFunc("/api/torrents/action", u.handleTorrentAction)
+	mux.HandleFunc("/api/desktop/status", u.handleDesktopStatus)
 	mux.HandleFunc("/api/select-transfer-folder", u.handleSelectTransferFolder)
 	mux.HandleFunc("/api/local-proxy", u.handleLocalProxy)
 	mux.HandleFunc("/api/local-router", u.handleLocalRouter)
@@ -303,6 +305,29 @@ func (u *UIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (u *UIServer) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	freeBytes, err := freeDiskBytes(defaultDownloadDirectory())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "read free disk space: "+err.Error())
+		return
+	}
+	dhtNodes := 0
+	if u.torrents != nil {
+		for _, task := range u.torrents.List() {
+			dhtNodes += task.DHTNodes
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"freeBytes": freeBytes,
+		"dhtNodes":  dhtNodes,
+	})
 }
 
 func (u *UIServer) routerStatus() localRouterStatus {

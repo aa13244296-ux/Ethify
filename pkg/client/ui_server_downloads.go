@@ -166,6 +166,34 @@ func (u *UIServer) handleResumeDownload(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(snapshot)
 }
 
+func (u *UIServer) handleRefreshDownloadAddress(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if u.downloads == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "download manager is unavailable")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	var request struct {
+		ID               string `json:"id"`
+		URL              string `json:"url"`
+		InterfaceIndices []int  `json:"interfaceIndices"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid refreshed address request: "+err.Error())
+		return
+	}
+	snapshot, err := u.downloads.RefreshAddress(r.Context(), request.ID, request.URL, request.InterfaceIndices)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
 func (u *UIServer) handleDiscardDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
