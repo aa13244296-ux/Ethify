@@ -471,6 +471,7 @@ function App() {
     adapters: [],
   });
   const [trafficHistory, setTrafficHistory] = useState<TrafficSample[]>([]);
+  const [addDialog, setAddDialog] = useState<"url" | "torrent">();
   const [url, setUrl] = useState("");
   const [downloadDialog, setDownloadDialog] = useState<{ url: string; name: string; size: number; supportsRange: boolean }>();
   const [refreshAddressDialog, setRefreshAddressDialog] = useState<{ id: string; name: string; url: string }>();
@@ -792,6 +793,7 @@ function App() {
         size: probe.size,
         supportsRange: probe.supportsRange,
       });
+      setAddDialog(undefined);
       setNotice("");
       return;
     } catch (error) {
@@ -902,6 +904,7 @@ function App() {
       });
       setSelectedTorrentId(created.id);
       setTorrentSource("");
+      setAddDialog(undefined);
       setNotice(created.networks.length > 1
         ? `Added ${created.name || "torrent"} across ${created.networks.join(" and ")}.`
         : `Added ${created.name || "torrent"} using ${created.networks[0]}.`);
@@ -913,6 +916,22 @@ function App() {
   async function queueTorrent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await addTorrentSource(torrentSource.trim());
+  }
+
+  function openAddURLDialog() {
+    setActiveTab("downloads");
+    setActiveCategory("All Downloads");
+    setUrl("");
+    setNotice("");
+    setAddDialog("url");
+  }
+
+  function openAddTorrentDialog() {
+    setActiveTab("torrents");
+    setActiveTorrentCategory("All Torrents");
+    setTorrentSource("");
+    setNotice("");
+    setAddDialog("torrent");
   }
 
   async function browseTorrentFile() {
@@ -1295,18 +1314,19 @@ function App() {
         event.preventDefault();
         return;
       }
+      if (event.key === "Escape") {
+        setOpenMenu("");
+        setContextMenu(undefined);
+        setAddDialog(undefined);
+        return;
+      }
       if (isEditing) return;
       if (event.ctrlKey && event.key.toLowerCase() === "u") {
         event.preventDefault();
-        setActiveTab("downloads");
-        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(), 0);
+        openAddURLDialog();
       } else if (event.ctrlKey && event.key.toLowerCase() === "t") {
         event.preventDefault();
-        setActiveTab("torrents");
-        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Magnet link or torrent URL"]')?.focus(), 0);
-      } else if (event.key === "Escape") {
-        setOpenMenu("");
-        setContextMenu(undefined);
+        openAddTorrentDialog();
       }
     }
     window.addEventListener("keydown", handleShortcuts);
@@ -1317,12 +1337,10 @@ function App() {
     setOpenMenu("");
     switch (command) {
       case "add-url":
-        setActiveTab("downloads");
-        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(), 0);
+        openAddURLDialog();
         break;
       case "add-torrent":
-        setActiveTab("torrents");
-        window.setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Magnet link or torrent URL"]')?.focus(), 0);
+        openAddTorrentDialog();
         break;
       case "resume-all":
         for (const task of downloadTasks) if (task.canResume) void resumeDownload(task.id);
@@ -1544,8 +1562,8 @@ function App() {
           ))}
         </nav>
         <div className="transfer-toolbar" role="toolbar" aria-label="Transfer quick actions">
-          <button className="toolbar-button" onClick={() => { setActiveTab("downloads"); document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(); }} type="button"><Icon name="plus" size={18} /><span>Add URL</span></button>
-          <button className="toolbar-button" onClick={() => setActiveTab("torrents")} type="button"><Icon name="torrent" size={18} /><span>Add Torrent</span></button>
+          <button className="toolbar-button" onClick={openAddURLDialog} type="button"><Icon name="plus" size={18} /><span>Add URL</span></button>
+          <button className="toolbar-button" onClick={openAddTorrentDialog} type="button"><Icon name="torrent" size={18} /><span>Add Torrent</span></button>
           <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
           <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
           <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
@@ -1560,6 +1578,76 @@ function App() {
           <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button"><Icon name="settings" size={18} /><span>Options</span></button>
         </div>
       </header>
+
+      {addDialog && (
+        <div className="download-confirm-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setAddDialog(undefined);
+        }} role="presentation">
+          {addDialog === "url" ? (
+            <form
+              aria-labelledby="add-url-title"
+              aria-modal="true"
+              className="download-confirm-modal add-transfer-modal"
+              onSubmit={(event) => void queueLink(event)}
+              role="dialog"
+            >
+              <div className="download-confirm-heading">
+                <div><p className="eyebrow">DIRECT DOWNLOAD</p><h2 id="add-url-title">Add a download</h2></div>
+                <button className="quiet-button" onClick={() => setAddDialog(undefined)} type="button">Close</button>
+              </div>
+              <label className="refresh-address-field">
+                <span>Direct HTTP(S) download link</span>
+                <input
+                  aria-label="Download URL"
+                  autoFocus
+                  onChange={(event) => setUrl(event.target.value)}
+                  placeholder="https://example.com/file.zip"
+                  required
+                  type="url"
+                  value={url}
+                />
+              </label>
+              {notice && <p className="notice" role="status">{notice}</p>}
+              <div className="download-confirm-actions">
+                <button className="quiet-button" onClick={() => setAddDialog(undefined)} type="button">Cancel</button>
+                <button className="primary-button" disabled={selectedNetworks.length < 1} type="submit">Continue</button>
+              </div>
+            </form>
+          ) : (
+            <form
+              aria-labelledby="add-torrent-title"
+              aria-modal="true"
+              className="download-confirm-modal add-transfer-modal"
+              onSubmit={(event) => void queueTorrent(event)}
+              role="dialog"
+            >
+              <div className="download-confirm-heading">
+                <div><p className="eyebrow">PEER-TO-PEER</p><h2 id="add-torrent-title">Add a torrent</h2></div>
+                <button className="quiet-button" onClick={() => setAddDialog(undefined)} type="button">Close</button>
+              </div>
+              <label className="refresh-address-field">
+                <span>Magnet link or HTTP(S) .torrent URL</span>
+                <input
+                  aria-label="Magnet link or torrent URL"
+                  autoComplete="off"
+                  autoFocus
+                  onChange={(event) => setTorrentSource(event.target.value)}
+                  placeholder="magnet:?xt=urn:btih:... or https://example.com/file.torrent"
+                  value={torrentSource}
+                />
+              </label>
+              {notice && <p className="notice" role="status">{notice}</p>}
+              <div className="download-confirm-actions">
+                <button className="quiet-button" disabled={selectedNetworks.length < 1} onClick={() => void browseTorrentFile()} type="button">Browse .torrent</button>
+                <div>
+                  <button className="quiet-button" onClick={() => setAddDialog(undefined)} type="button">Cancel</button>
+                  <button className="primary-button" disabled={selectedNetworks.length < 1 || !torrentSource.trim()} type="submit">Add torrent</button>
+                </div>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
 
       {downloadDialog && (
         <div className="download-confirm-backdrop" role="presentation" onMouseDown={(event) => {
@@ -2120,29 +2208,12 @@ function App() {
           <p className="subheading">Queue direct HTTP(S) downloads on one adapter, or select two or more to combine links.</p>
         </div>
       </section>
-      <div className="downloads-panel downloads-entry-panel">
-      {systemTraffic.networkBindingNote && (
-        <p className="notice" role="status">{systemTraffic.networkBindingNote}</p>
+      {(systemTraffic.networkBindingNote || (notice && !addDialog)) && (
+        <div className="downloads-panel downloads-entry-panel">
+          {systemTraffic.networkBindingNote && <p className="notice" role="status">{systemTraffic.networkBindingNote}</p>}
+          {notice && !addDialog && <p className="notice" role="status">{notice}</p>}
+        </div>
       )}
-      <form className="add-download" onSubmit={queueLink}>
-        <span className="input-icon"><Icon name="link" /></span>
-        <input
-          aria-label="Download URL"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          placeholder="Paste a direct HTTP(S) download link..."
-          type="url"
-        />
-        <button
-          type="submit"
-          className="primary-button"
-          disabled={selectedNetworks.length < 1}
-        >
-          <Icon name="plus" size={17} />Add to queue
-        </button>
-      </form>
-      {notice && <p className="notice" role="status">{notice}</p>}
-      </div>
 
       <section className="page-heading tab-torrents-heading">
         <div>
@@ -2165,20 +2236,7 @@ function App() {
           <div><small>TOTAL SYSTEM ↓</small><strong>{speed(systemDownloadSpeed)}</strong></div>
           <div><small>TOTAL SYSTEM ↑</small><strong>{speed(systemUploadSpeed)}</strong></div>
         </div>
-        <form className="torrent-add" onSubmit={queueTorrent}>
-          <input
-            aria-label="Magnet link or torrent URL"
-            autoComplete="off"
-            onChange={(event) => setTorrentSource(event.target.value)}
-            placeholder="magnet:?xt=urn:btih:... or https://example.com/file.torrent"
-            value={torrentSource}
-          />
-          <button className="primary-button" disabled={selectedNetworks.length < 1} type="submit">
-            <Icon name="plus" size={17} />Add torrent
-          </button>
-          <button className="quiet-button" disabled={selectedNetworks.length < 1} onClick={() => void browseTorrentFile()} type="button">Browse .torrent</button>
-        </form>
-        {notice && <p className="notice" role="status">{notice}</p>}
+        {notice && !addDialog && <p className="notice" role="status">{notice}</p>}
         <div className="transfer-table-wrap">
           <table className="transfer-table torrent-table">
             <thead><tr>

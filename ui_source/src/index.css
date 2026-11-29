@@ -2192,6 +2192,20 @@ body {
   box-shadow: 0 20px 60px rgba(0, 0, 0, .55);
 }
 
+.add-transfer-modal {
+  display: grid;
+  gap: 14px;
+}
+
+.add-transfer-modal .notice {
+  margin: 0;
+}
+
+.add-transfer-modal .download-confirm-actions > div {
+  display: flex;
+  gap: 8px;
+}
+
 .download-confirm-heading,
 .download-confirm-actions {
   display: flex;
@@ -3463,32 +3477,6 @@ select {
 
 .transfer-queue-heading {
   display: none;
-}
-
-.downloads-panel .add-download,
-.torrents-panel .torrent-add {
-  min-height: 34px;
-  flex: none;
-  gap: 5px;
-  margin: 0;
-  padding: 3px 4px 3px 8px;
-  border: 1px solid #2b3749;
-  border-radius: 4px;
-  background: #111a27;
-}
-
-.downloads-panel .add-download input,
-.torrents-panel .torrent-add input {
-  font-size: 11px;
-}
-
-.downloads-panel .add-download .primary-button,
-.torrents-panel .torrent-add .primary-button,
-.torrents-panel .torrent-add .quiet-button {
-  min-height: 27px;
-  padding: 0 9px;
-  border-radius: 3px;
-  font-size: 10px;
 }
 
 .downloads-panel .transfer-table-wrap,

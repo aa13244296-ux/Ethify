@@ -35,6 +35,8 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 - The context menu covers open/open-folder, resume/pause/stop, refresh URL, copy source, properties, and remove.
 - Properties now opens a native-style modal instead of only changing the inspector tab.
 - Transfer and torrent Added timestamps are persisted/restored in download and torrent resume records.
+- Removed the inline URL and magnet/torrent entry rows so both transfer tables use the reclaimed space.
+- Toolbar, File menu, and Ctrl+U/Ctrl+T now open dedicated add dialogs; URL probing/confirmation and the native `.torrent` picker remain intact.
 
 ## HTTP, restart, and torrent hardening
 
@@ -57,9 +59,10 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 - macOS arm64 headless cross-build (`CGO_ENABLED=0`): passed.
 - Local portable package rebuilt: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64`.
 - Portable ZIP: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64.zip`.
-- Portable ZIP SHA-256: `842D6A232D6154109CE7D615CC01BFCAA84C9E65A5268837D74F96D5C0BC50F2`.
+- Portable ZIP SHA-256: `1FDC6573B7894E0F8D20EE54ED75A06FF3795FA324672C671FA00C2C6CCB6302`.
 - Verified package contains `Ethify.exe` and `wintun.dll` beside it.
-- Launch verification passed: local API responded at `127.0.0.1:18889`, status was `disconnected`, Router was available, elevation was false for the normal process, and no transfers were active.
+- Launch verification passed: rebuilt executable started and the local API responded at `127.0.0.1:18889`.
+- UI verification confirmed the transfer views have no inline entry rows and the toolbar opens the URL and torrent dialogs.
 - Taskbar shortcut updated to the rebuilt `D:\Ethifi\dist\Ethify-1.2.0-windows-x64\Ethify.exe`.
 
 ## Remaining environment limitation
@@ -70,9 +73,11 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 
 1. Open Ethify from the updated taskbar shortcut.
 2. Confirm startup opens All Transfers.
-3. Drag the sidebar splitter and collapse/expand Transfers, Categories, and Network.
-4. Open Multi-WAN Router and confirm the Transfer Inspector is hidden and the router view fills the panel.
-5. Without elevation, click Master Router. Confirm the inline administrator error and **Restart as Administrator** button appear.
-6. Approve UAC, confirm Ethify relaunches elevated, and confirm Wintun activates with two or more IPv4 adapters.
-7. Test HTTP 416/range fallback and stale URL refresh with one known resumable transfer.
-8. Test torrent metadata restore, file selection, and queue persistence after closing/reopening.
+3. Use **Add URL**, **Add Torrent**, Ctrl+U, and Ctrl+T; confirm the dialogs retain URL probing and `.torrent` browsing.
+4. Confirm the download and torrent tables fill the space previously used by the inline entry rows.
+5. Drag the sidebar splitter and collapse/expand Transfers, Categories, and Network.
+6. Open Multi-WAN Router and confirm the Transfer Inspector is hidden and the router view fills the panel.
+7. Without elevation, click Master Router. Confirm the inline administrator error and **Restart as Administrator** button appear.
+8. Approve UAC, confirm Ethify relaunches elevated, and confirm Wintun activates with two or more IPv4 adapters.
+9. Test HTTP 416/range fallback and stale URL refresh with one known resumable transfer.
+10. Test torrent metadata restore, file selection, and queue persistence after closing/reopening.
