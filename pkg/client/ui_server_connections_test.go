@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -185,6 +186,31 @@ func TestLocalRouterToggleEndpoint(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || router.status.Active {
 		t.Fatalf("expected router to be disabled, got status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLocalRouterToggleReturnsActivationFailure(t *testing.T) {
+	const reason = "Administrator permission is required to create or open the Wintun adapter"
+	server := NewUIServer(nil, nil, "")
+	server.localRouter = &testLocalRouter{
+		status: localRouterStatus{Available: true, Elevated: false},
+		err:    errors.New(reason),
+	}
+	handler := server.setupRoutes()
+	request := httptest.NewRequest(http.MethodPost, "/api/local-router", bytes.NewBufferString(`{"enabled":true}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("activation status = %d, want 500: %s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatalf("decode activation error: %v", err)
+	}
+	if result.Error != reason {
+		t.Fatalf("activation error = %q, want %q", result.Error, reason)
 	}
 }
 

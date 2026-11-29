@@ -1,8 +1,11 @@
+//go:build cgo || windows
+
 package main
 
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -13,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 
 	"github.com/gen2brain/beeep"
@@ -24,9 +28,11 @@ import (
 )
 
 type DesktopBridge struct {
-	ctx      context.Context
-	ctxReady chan struct{}
-	quitting atomic.Bool
+	ctx          context.Context
+	ctxReady     chan struct{}
+	dashboardURL string
+	httpAddress  string
+	quitting     atomic.Bool
 }
 
 func (b *DesktopBridge) runtimeContext() context.Context {
@@ -53,6 +59,32 @@ func (b *DesktopBridge) Quit() {
 	wailsruntime.Quit(b.runtimeContext())
 }
 
+func (b *DesktopBridge) RestartAsAdministrator() error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := restartAsAdministrator(executable, b.httpAddress); err != nil {
+		return err
+	}
+	request, err := http.NewRequest(http.MethodPost, b.dashboardURL+"/api/shutdown", nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Ethify-Request", "1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("request existing Ethify instance to shut down: %s", response.Status)
+	}
+	b.quitting.Store(true)
+	wailsruntime.Quit(b.runtimeContext())
+	return nil
+}
+
 func (b *DesktopBridge) PickDirectory() (string, error) {
 	return wailsruntime.OpenDirectoryDialog(b.runtimeContext(), wailsruntime.OpenDialogOptions{
 		Title:                "Choose download folder",
@@ -71,7 +103,7 @@ func (b *DesktopBridge) Notify(title, message string) error {
 	return beeep.Notify(title, message, nil)
 }
 
-func openDesktopWindow(dashboardURL string, shutdownSignals ...<-chan os.Signal) {
+func openDesktopWindow(dashboardURL string, skipSingleInstance bool, shutdownSignals ...<-chan os.Signal) {
 	target, err := url.Parse(dashboardURL)
 	if err != nil {
 		log.Printf("[Desktop] Invalid dashboard URL: %v", err)
@@ -83,19 +115,14 @@ func openDesktopWindow(dashboardURL string, shutdownSignals ...<-chan os.Signal)
 		w.WriteHeader(502)
 	}
 
-	bridge := &DesktopBridge{ctxReady: make(chan struct{})}
-	err = wails.Run(&options.App{
-		Title:             "Ethify",
-		Width:             1280,
-		Height:            820,
-		MinWidth:          840,
-		MinHeight:         560,
-		Frameless:         true,
-		HideWindowOnClose: true,
-		BackgroundColour:  options.NewRGB(7, 11, 20),
-		AssetServer:       &assetserver.Options{Handler: proxy},
-		Bind:              []interface{}{bridge},
-		SingleInstanceLock: &options.SingleInstanceLock{
+	bridge := &DesktopBridge{
+		ctxReady:     make(chan struct{}),
+		dashboardURL: strings.TrimRight(target.String(), "/"),
+		httpAddress:  target.Host,
+	}
+	var singleInstanceLock *options.SingleInstanceLock
+	if !skipSingleInstance {
+		singleInstanceLock = &options.SingleInstanceLock{
 			UniqueId: "org.ethify.desktop",
 			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
 				go func() {
@@ -108,7 +135,20 @@ func openDesktopWindow(dashboardURL string, shutdownSignals ...<-chan os.Signal)
 					}
 				}()
 			},
-		},
+		}
+	}
+	err = wails.Run(&options.App{
+		Title:              "Ethify",
+		Width:              1280,
+		Height:             820,
+		MinWidth:           840,
+		MinHeight:          560,
+		Frameless:          true,
+		HideWindowOnClose:  true,
+		BackgroundColour:   options.NewRGB(7, 11, 20),
+		AssetServer:        &assetserver.Options{Handler: proxy},
+		Bind:               []interface{}{bridge},
+		SingleInstanceLock: singleInstanceLock,
 		OnStartup: func(ctx context.Context) {
 			bridge.ctx = ctx
 			close(bridge.ctxReady)

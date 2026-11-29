@@ -30,6 +30,7 @@ const maxTorrentMetadataSize = 32 << 20
 type TorrentSnapshot struct {
 	ID             string                `json:"id"`
 	Name           string                `json:"name"`
+	AddedAt        time.Time             `json:"addedAt"`
 	State          string                `json:"state"`
 	Source         string                `json:"source"`
 	Location       string                `json:"location"`
@@ -62,6 +63,7 @@ type torrentTask struct {
 	mu             sync.Mutex
 	id             string
 	name           string
+	addedAt        time.Time
 	state          string
 	size           int64
 	downloaded     int64
@@ -162,6 +164,7 @@ func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndi
 	task := &torrentTask{
 		id:           id,
 		name:         torrentHandle.Name(),
+		addedAt:      time.Now(),
 		state:        "metadata",
 		source:       source,
 		outputDir:    m.outputDir,
@@ -477,6 +480,7 @@ func (task *torrentTask) snapshot() TorrentSnapshot {
 	return TorrentSnapshot{
 		ID:             task.id,
 		Name:           task.name,
+		AddedAt:        task.addedAt,
 		State:          task.state,
 		Source:         task.source,
 		Location:       location,

@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	version = "1.1.1"
+	version = "1.2.0"
 )
 
 func main() {
@@ -30,6 +30,7 @@ func main() {
 	daemonFlag := flag.Bool("daemon", false, "Run Ethify in the background")
 	daemonShortFlag := flag.Bool("d", false, "Run Ethify in the background (alias for -daemon)")
 	nativeHostFlag := flag.Bool("native-host", false, "Run the Chromium Native Messaging host")
+	restartAsAdminFlag := flag.Bool("restart-as-admin", false, "Restart after the current instance exits for Windows elevation")
 
 	// Direct CLI connection flags
 	connectFlag := flag.Bool("connect", false, "Directly initiate tunnel from CLI")
@@ -53,6 +54,12 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if *restartAsAdminFlag {
+		if err := waitForExistingInstanceShutdown(*httpFlag); err != nil {
+			log.Fatalf("Elevated restart could not take over the existing Ethify instance: %v", err)
+		}
 	}
 
 	// Detached background daemon mode
@@ -79,7 +86,7 @@ func main() {
 	}
 
 	// Single instance check: if an instance is already running on httpFlag, open UI and exit
-	if !*connectFlag {
+	if !*connectFlag && !*restartAsAdminFlag {
 		checkClient := &http.Client{Timeout: 400 * time.Millisecond}
 		if resp, err := checkClient.Get(fmt.Sprintf("http://%s/api/status", *httpFlag)); err == nil {
 			_ = resp.Body.Close()
@@ -90,7 +97,7 @@ func main() {
 				}
 			}
 			if !*noBrowserFlag {
-				openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag))
+				openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag), false)
 			}
 			return
 		}
@@ -179,7 +186,7 @@ func main() {
 	serverStopped := false
 	if !*noBrowserFlag {
 		time.Sleep(800 * time.Millisecond)
-		openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag), sigChan)
+		openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag), *restartAsAdminFlag, sigChan)
 	} else {
 		select {
 		case sig := <-sigChan:
@@ -213,4 +220,18 @@ func main() {
 	log.Printf("  [Notice] Educational & network research use only.")
 	log.Printf("==================================================")
 
+}
+
+func waitForExistingInstanceShutdown(address string) error {
+	client := &http.Client{Timeout: 400 * time.Millisecond}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		response, err := client.Get(fmt.Sprintf("http://%s/api/status", address))
+		if err != nil {
+			return nil
+		}
+		_ = response.Body.Close()
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fmt.Errorf("the existing instance did not release %s", address)
 }

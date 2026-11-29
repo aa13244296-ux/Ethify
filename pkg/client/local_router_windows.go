@@ -65,7 +65,7 @@ func (r *windowsLocalRouter) Enable() error {
 		return nil
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return errors.New("run Ethifi as Administrator to enable the local system router")
+		return errors.New("administrator permission is required to open or create the Wintun adapter and install system routes")
 	}
 
 	mutexName, err := syscall.UTF16PtrFromString(`Global\Ethifi.LocalRouter`)
@@ -97,8 +97,8 @@ func (r *windowsLocalRouter) Enable() error {
 	if err != nil {
 		return fmt.Errorf("find active network adapters: %w", err)
 	}
-	if len(networks) < 2 {
-		return errors.New("connect at least two active IPv4 adapters before enabling the local router")
+	if err := validateLocalRouterNetworks(networks); err != nil {
+		return err
 	}
 
 	adapter, err := OpenOrCreateWintunAdapter(localRouterAdapterName, localRouterTunnelType, "")
@@ -117,7 +117,7 @@ func (r *windowsLocalRouter) Enable() error {
 		return fmt.Errorf("configure local router adapter: %w", err)
 	}
 	networks = withoutInterface(networks, int(adapter.InterfaceIndex()))
-	if len(networks) < 2 {
+	if err := validateLocalRouterNetworks(networks); err != nil {
 		return errors.New("the local router adapter must be excluded and at least two physical IPv4 adapters must remain")
 	}
 

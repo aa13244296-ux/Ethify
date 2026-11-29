@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"sort"
 	"time"
 )
@@ -31,6 +32,13 @@ type localRouterAdapterLoad struct {
 }
 
 const localRouterEgressLimit = 512
+
+func validateLocalRouterNetworks(networks []DownloadNetwork) error {
+	if len(networks) < 2 {
+		return errors.New("connect at least two active IPv4 adapters before enabling the local router")
+	}
+	return nil
+}
 
 type localSystemRouter interface {
 	Enable() error

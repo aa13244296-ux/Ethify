@@ -18,6 +18,7 @@ type downloadResumeRecord struct {
 	Name         string            `json:"name"`
 	TargetPath   string            `json:"targetPath,omitempty"`
 	Size         int64             `json:"size"`
+	AddedAt      time.Time         `json:"addedAt,omitempty"`
 	ChunkSize    int64             `json:"chunkSize"`
 	ETag         string            `json:"etag,omitempty"`
 	LastModified string            `json:"lastModified,omitempty"`
@@ -89,6 +90,10 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		_ = part.Close()
 		return fmt.Errorf("partial file size is %d, expected %d", info.Size(), record.Size)
 	}
+	addedAt := record.AddedAt
+	if addedAt.IsZero() {
+		addedAt = info.ModTime()
+	}
 	if _, err := os.Stat(finalPath); err == nil {
 		_ = part.Close()
 		return errors.New("destination file already exists; refusing to overwrite it")
@@ -101,6 +106,7 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 	task := &downloadTask{
 		id:         record.ID,
 		name:       name,
+		addedAt:    addedAt,
 		state:      "paused",
 		size:       record.Size,
 		file:       part,
@@ -183,6 +189,7 @@ func (task *downloadTask) persistResumeState() error {
 		Name:         task.name,
 		TargetPath:   task.final,
 		Size:         task.size,
+		AddedAt:      task.addedAt,
 		ChunkSize:    task.chunkSize,
 		ETag:         task.etag,
 		LastModified: task.modified,
@@ -222,6 +229,7 @@ func (task *downloadTask) completeChunk(index int64) error {
 		Name:         task.name,
 		TargetPath:   task.final,
 		Size:         task.size,
+		AddedAt:      task.addedAt,
 		ChunkSize:    task.chunkSize,
 		ETag:         task.etag,
 		LastModified: task.modified,

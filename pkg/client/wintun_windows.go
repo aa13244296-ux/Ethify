@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 //go:embed wintun_amd64.dll
@@ -141,6 +143,9 @@ func OpenOrCreateWintunAdapter(name, tunnelType, dllPath string) (res *WintunAda
 		// If creation failed, try open existing
 		adapterH, _, openErr := procWintunOpenAdapter.Call(uintptr(unsafe.Pointer(namePtr)))
 		if adapterH == 0 {
+			if errors.Is(createErr, windows.ERROR_ACCESS_DENIED) || errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
+				return nil, fmt.Errorf("administrator permission is required to create or open Wintun adapter %q: %w", name, windows.ERROR_ACCESS_DENIED)
+			}
 			return nil, fmt.Errorf("create or open wintun adapter %q: create failed (%v), open failed (%w)", name, createErr, openErr)
 		}
 	}

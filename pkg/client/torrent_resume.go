@@ -14,11 +14,12 @@ import (
 )
 
 type torrentResumeRecord struct {
-	Version   int    `json:"version"`
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Source    string `json:"source"`
-	OutputDir string `json:"outputDir,omitempty"`
+	Version   int       `json:"version"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Source    string    `json:"source"`
+	OutputDir string    `json:"outputDir,omitempty"`
+	AddedAt   time.Time `json:"addedAt,omitempty"`
 }
 
 func (task *torrentTask) persistRecord() error {
@@ -29,6 +30,7 @@ func (task *torrentTask) persistRecord() error {
 		Name:      task.name,
 		Source:    task.source,
 		OutputDir: task.outputDir,
+		AddedAt:   task.addedAt,
 	}
 	path := task.resumePath
 	task.mu.Unlock()
@@ -112,11 +114,20 @@ func (m *TorrentManager) restore() error {
 		task := &torrentTask{
 			id:           record.ID,
 			name:         record.Name,
+			addedAt:      record.AddedAt,
 			state:        "paused",
 			source:       record.Source,
 			outputDir:    filepath.Clean(record.OutputDir),
 			resumePath:   path,
 			metainfoPath: filepath.Join(m.resumeDir, record.ID+".torrent"),
+		}
+		if task.addedAt.IsZero() {
+			info, err := os.Stat(path)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("%s: inspect torrent resume record: %w", entry.Name(), err))
+				continue
+			}
+			task.addedAt = info.ModTime()
 		}
 		if _, err := os.Stat(task.metainfoPath); err == nil {
 			task.metainfoSaved = true

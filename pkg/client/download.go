@@ -59,6 +59,7 @@ type downloadProbe struct {
 type DownloadSnapshot struct {
 	ID         string                    `json:"id"`
 	Name       string                    `json:"name"`
+	AddedAt    time.Time                 `json:"addedAt"`
 	State      string                    `json:"state"`
 	Source     string                    `json:"source"`
 	Location   string                    `json:"location"`
@@ -82,6 +83,7 @@ type downloadTask struct {
 	mu         sync.Mutex
 	id         string
 	name       string
+	addedAt    time.Time
 	state      string
 	size       int64
 	err        string
@@ -380,6 +382,7 @@ func (m *DownloadManager) startWithNetworksAndHeaders(ctx context.Context, targe
 	task := &downloadTask{
 		id:         id,
 		name:       filename,
+		addedAt:    time.Now(),
 		state:      "downloading",
 		size:       size,
 		file:       file,
@@ -703,6 +706,7 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 	task := &downloadTask{
 		id:         id,
 		name:       filename,
+		addedAt:    now,
 		state:      "downloading",
 		file:       file,
 		partPath:   partPath,
@@ -1452,6 +1456,7 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 	snapshot := DownloadSnapshot{
 		ID:         task.id,
 		Name:       task.name,
+		AddedAt:    task.addedAt,
 		State:      task.state,
 		Source:     task.target,
 		Location:   task.final,

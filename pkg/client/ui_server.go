@@ -1652,13 +1652,26 @@ func (u *UIServer) handleRelaunchAdmin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		// Relaunch with Start-Process -Verb RunAs to invoke Windows UAC modal
-		cmd := execHidden("powershell", "-WindowStyle", "Hidden", "-Command", fmt.Sprintf("Start-Process -FilePath '%s' -Verb RunAs", exe))
-		if err := cmd.Start(); err != nil {
+		address := "127.0.0.1:18889"
+		if u.server != nil && u.server.Addr != "" {
+			address = u.server.Addr
+		}
+		if err := relaunchAsAdministrator(exe, address); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "status": "UAC Prompt Triggered", "isAdmin": false})
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			if u.engine != nil {
+				_ = u.engine.Disconnect()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := u.Shutdown(ctx); err != nil {
+				log.Printf("[Dashboard] Shutdown for elevated restart failed: %v", err)
+			}
+		}()
 		return
 	}
 
