@@ -66,6 +66,15 @@ type DesktopStatus = {
   dhtNodes: number;
 };
 
+type BrowserIntegration = {
+  supported: boolean;
+  registered: boolean;
+  connected: boolean;
+  extensionId: string;
+  extensionPath: string;
+  error?: string;
+};
+
 type DesktopBridge = {
   Minimize: () => void;
   ToggleMaximize: () => void;
@@ -440,6 +449,17 @@ function App() {
   const [removeTarget, setRemoveTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
   const [deleteTransferFiles, setDeleteTransferFiles] = useState(false);
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>({ freeBytes: 0, dhtNodes: 0 });
+  const [browserIntegration, setBrowserIntegration] = useState<BrowserIntegration>({
+    supported: false,
+    registered: false,
+    connected: false,
+    extensionId: "",
+    extensionPath: "",
+  });
+  const [browserExtensionIDDraft, setBrowserExtensionIDDraft] = useState("");
+  const [browserRegistrationBusy, setBrowserRegistrationBusy] = useState(false);
+  const [browserRegistrationError, setBrowserRegistrationError] = useState("");
+  const browserExtensionDraftInitialized = useRef(false);
   const [tunnel, setTunnel] = useState<TunnelStatus>({
     state: "disconnected",
     active: false,
@@ -703,6 +723,20 @@ function App() {
         if (active) setNotice(error instanceof Error ? error.message : "Could not read desktop status.");
       }
     };
+    const refreshBrowserIntegration = async () => {
+      try {
+        const status = await api<BrowserIntegration>("/api/browser-integration");
+        if (active) {
+          setBrowserIntegration(status);
+          if (!browserExtensionDraftInitialized.current) {
+            setBrowserExtensionIDDraft(status.extensionId);
+            browserExtensionDraftInitialized.current = true;
+          }
+        }
+      } catch (error) {
+        if (active) setBrowserRegistrationError(error instanceof Error ? error.message : "Could not read browser integration status.");
+      }
+    };
     void refreshNetworks();
     void refreshDownloads();
     void refreshTorrents();
@@ -711,6 +745,7 @@ function App() {
     void refreshSystemProxy();
     void refreshSystemTraffic();
     void refreshDesktopStatus();
+    void refreshBrowserIntegration();
     const timer = window.setInterval(() => {
       void refreshDownloads();
       void refreshTorrents();
@@ -721,11 +756,13 @@ function App() {
       void refreshDesktopStatus();
     }, 1000);
     const networkTimer = window.setInterval(() => void refreshNetworks(), 3000);
+    const browserIntegrationTimer = window.setInterval(() => void refreshBrowserIntegration(), 3000);
     return () => {
       active = false;
       networkRefreshMounted.current = false;
       window.clearInterval(timer);
       window.clearInterval(networkTimer);
+      window.clearInterval(browserIntegrationTimer);
     };
   }, [refreshNetworks]);
 
@@ -1184,6 +1221,26 @@ function App() {
     }
   }
 
+  async function registerBrowserExtension() {
+    if (browserRegistrationBusy) return;
+    setBrowserRegistrationBusy(true);
+    setBrowserRegistrationError("");
+    try {
+      const status = await api<BrowserIntegration>("/api/browser-integration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ extensionId: browserExtensionIDDraft }),
+      });
+      setBrowserIntegration(status);
+      setBrowserExtensionIDDraft(status.extensionId);
+      setBrowserRegistrationError("");
+    } catch (error) {
+      setBrowserRegistrationError(error instanceof Error ? error.message : "Could not register the browser extension.");
+    } finally {
+      setBrowserRegistrationBusy(false);
+    }
+  }
+
   async function toggleWindowsProxy() {
     if (proxyBusy) return;
     setProxyBusy(true);
@@ -1361,6 +1418,16 @@ function App() {
         break;
       case "system":
         setActiveTab("system");
+        break;
+      case "browser-integration":
+        setActiveTab("system");
+        window.setTimeout(() => {
+          const section = document.querySelector<HTMLDetailsElement>("#browser-integration");
+          if (section) {
+            section.open = true;
+            section.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }, 0);
         break;
       case "downloads":
         setActiveTab("downloads");
@@ -1541,7 +1608,7 @@ function App() {
             { label: "Tasks", items: [["Resume All", "resume-all"], ["Pause All", "pause-all"], ["Stop Selected", "stop-selected"], ["Remove Selected", "remove-selected"]] },
             { label: "Torrents", items: [["Add Torrent", "add-torrent"], ["Resume All", "resume-all"], ["Pause All", "pause-all"]] },
             { label: "View", items: [["All Transfers", "downloads"], ["System-wide Router", "system"], ["Torrents", "torrents"]] },
-            { label: "Options", items: [["Speed Limiter", "settings"], ["Settings", "settings"]] },
+            { label: "Options", items: [["Browser Integration", "browser-integration"], ["Speed Limiter", "settings"], ["Settings", "settings"]] },
             { label: "Help", items: [["About Ethify", "about"]] },
           ].map((menu) => (
             <div className="desktop-menu" key={menu.label}>
@@ -2083,6 +2150,61 @@ function App() {
           </p>
         )}
       </section>
+
+      <details className="advanced-tools" id="browser-integration">
+        <summary>Browser Integration <span>Brave, Chrome, and Edge download capture</span></summary>
+        <div className="advanced-tools-body">
+          <section aria-label="Browser integration setup" className="browser-integration-card">
+            <div className="browser-integration-heading">
+              <div>
+                <h2>Automatic browser downloads</h2>
+                <p>Load Ethify's unpacked extension, then register its ID for the current Windows user.</p>
+              </div>
+              <span
+                aria-live="polite"
+                className={`browser-integration-status ${browserIntegration.connected ? "connected" : browserIntegration.registered ? "waiting" : ""}`}
+              >
+                {browserIntegration.connected ? "CONNECTED" : browserIntegration.registered ? "WAITING FOR EXTENSION" : browserIntegration.supported ? "NOT REGISTERED" : "WINDOWS ONLY"}
+              </span>
+            </div>
+            <label className="browser-extension-path">
+              <span>Extension folder — load this folder unpacked</span>
+              <code>{browserIntegration.extensionPath || "Extension folder path unavailable"}</code>
+            </label>
+            <div className="browser-registration-controls">
+              <label>
+                <span>Brave / Chrome / Edge Extension ID</span>
+                <input
+                  aria-label="Browser extension ID"
+                  autoComplete="off"
+                  disabled={!browserIntegration.supported || browserRegistrationBusy}
+                  maxLength={32}
+                  onChange={(event) => setBrowserExtensionIDDraft(event.target.value.trim().toLowerCase())}
+                  pattern="[a-p]{32}"
+                  placeholder="32-character ID from brave://extensions"
+                  spellCheck={false}
+                  value={browserExtensionIDDraft}
+                />
+              </label>
+              <button
+                className="primary-button"
+                disabled={!browserIntegration.supported || browserRegistrationBusy || !/^[a-p]{32}$/.test(browserExtensionIDDraft)}
+                onClick={() => void registerBrowserExtension()}
+                type="button"
+              >
+                {browserRegistrationBusy ? "Registering..." : "Register Brave/Chrome Extension ID"}
+              </button>
+            </div>
+            {browserRegistrationError && <p className="browser-integration-error" role="alert">{browserRegistrationError}</p>}
+            {!browserIntegration.connected && browserIntegration.registered && (
+              <p className="browser-integration-note">The host is registered. Brave must have the unpacked extension enabled; status updates when it checks in.</p>
+            )}
+            {browserIntegration.supported && (
+              <p className="browser-integration-note">Registration is per-user and does not require Administrator privileges. Ethify registers the native host with Brave, Chrome, and Edge.</p>
+            )}
+          </section>
+        </div>
+      </details>
 
       <details className="advanced-tools">
         <summary>Advanced tools <span>Proxy setup and app launch</span></summary>

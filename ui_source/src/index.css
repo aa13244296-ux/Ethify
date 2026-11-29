@@ -2843,6 +2843,108 @@ h2 {
   padding: 0 12px 12px;
 }
 
+.browser-integration-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #263244;
+  border-radius: 6px;
+  color: #d6e0ea;
+  background: #111824;
+}
+
+.browser-integration-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.browser-integration-heading h2 {
+  margin: 0;
+  color: #e3ebf4;
+  font-size: 13px;
+}
+
+.browser-integration-heading p,
+.browser-integration-note {
+  margin: 5px 0 0;
+  color: #8c9aad;
+  font-size: 10px;
+}
+
+.browser-integration-status {
+  flex: none;
+  padding: 4px 7px;
+  border: 1px solid #4b3b24;
+  border-radius: 3px;
+  color: #d5ab67;
+  background: #211b12;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .05em;
+}
+
+.browser-integration-status.connected {
+  border-color: #1e5143;
+  color: #6ed6ae;
+  background: #111c21;
+}
+
+.browser-integration-status.waiting {
+  border-color: #34445a;
+  color: #a6b5c8;
+  background: #141d29;
+}
+
+.browser-extension-path,
+.browser-registration-controls > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: #9aa8b9;
+  font-size: 10px;
+}
+
+.browser-extension-path code {
+  overflow-wrap: anywhere;
+  padding: 7px 8px;
+  border: 1px solid #263244;
+  border-radius: 4px;
+  color: #dce6f1;
+  background: #0c131d;
+  font-size: 10px;
+}
+
+.browser-registration-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+}
+
+.browser-registration-controls > label {
+  flex: 1;
+}
+
+.browser-registration-controls input {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid #344256;
+  border-radius: 4px;
+  color: #dce6f1;
+  background: #0c131d;
+  font-size: 11px;
+}
+
+.browser-integration-error {
+  margin: 0;
+  color: #ef9b8e;
+  font-size: 10px;
+}
+
 .local-proxy-card,
 .proxy-launch-card,
 .torrent-download-card,

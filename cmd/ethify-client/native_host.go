@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -16,6 +17,15 @@ const (
 	nativeHostMaxMessageSize = 1 << 20
 	ethifyDashboardURL       = "http://127.0.0.1:18889"
 )
+
+func nativeMessagingHostRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "--native-host" || strings.HasPrefix(arg, "--parent-window=") {
+			return true
+		}
+	}
+	return false
+}
 
 type nativeHostRequest struct {
 	Action string `json:"action"`

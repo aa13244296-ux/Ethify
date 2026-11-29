@@ -1,6 +1,7 @@
 const ETHIFI_URL = "http://127.0.0.1:18889";
 const DEFAULT_EXTENSIONS = ["7z", "avi", "csv", "doc", "docx", "dmg", "exe", "flac", "gz", "m4a", "mkv", "mov", "mp3", "mp4", "msi", "pdf", "ppt", "pptx", "rar", "tar", "torrent", "wav", "webm", "xls", "xlsx", "zip"];
 const altPressedTabs = new Set();
+const capturingDownloads = new Set();
 
 async function setResult(message, failed = false) {
   await chrome.storage.local.set({ lastResult: message });
@@ -69,11 +70,20 @@ async function browserHeaders(url, referer = "") {
 
 async function captureDownload(item) {
   if (!item.url || !/^https?:\/\//i.test(item.url) || item.state !== "in_progress") return;
+  if (capturingDownloads.has(item.id)) return;
   if (altPressedTabs.has(item.tabId) || !(await captureEnabledFor(item.filename || item.url))) return;
-  await forwardToEthify(item.url, item.referrer, item);
+  capturingDownloads.add(item.id);
+  try {
+    const [latest] = await chrome.downloads.search({ id: item.id });
+    const current = latest || item;
+    await forwardToEthify(current.finalUrl || current.url || item.url, current.referrer || item.referrer, current);
+  } finally {
+    capturingDownloads.delete(item.id);
+  }
 }
 
 async function forwardToEthify(url, referer = "", browserItem) {
+  let acceptedDownloadID = "";
   try {
     await ensureEthify();
     const networksResponse = await fetch(`${ETHIFI_URL}/api/download-networks`);
@@ -84,7 +94,7 @@ async function forwardToEthify(url, referer = "", browserItem) {
 
     const isTorrent = /\.torrent(?:$|[?#])/i.test(url) ||
       /\.torrent$/i.test(browserItem?.filename || "");
-    const headers = await browserHeaders(url, referer);
+    const headers = isTorrent ? undefined : await browserHeaders(url, referer);
     const response = await fetch(`${ETHIFI_URL}/api/${isTorrent ? "torrents" : "downloads"}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
@@ -95,36 +105,23 @@ async function forwardToEthify(url, referer = "", browserItem) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Ethify could not capture this download");
 
-    if (!isTorrent) {
-      const started = await waitForEthifyProgress(result.id);
-      if (!started) {
-        await cancelEthifyDownload(result.id);
-        throw new Error("Ethify could not start the transfer");
-      }
-    }
-
+    acceptedDownloadID = result.id || "";
     if (browserItem) {
       const [current] = await chrome.downloads.search({ id: browserItem.id });
-      if (current?.state === "in_progress") await chrome.downloads.cancel(browserItem.id);
+      if (current?.state === "in_progress") {
+        try {
+          await chrome.downloads.cancel(browserItem.id);
+        } catch (error) {
+          if (acceptedDownloadID && !isTorrent) await cancelEthifyDownload(acceptedDownloadID);
+          throw error;
+        }
+      }
     }
     await setResult(`Captured ${result.name || (isTorrent ? "torrent" : "browser download")} in Ethify`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not capture browser download";
     await setResult(`${message}; browser download continues`, true);
   }
-}
-
-async function waitForEthifyProgress(id) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const response = await fetch(`${ETHIFI_URL}/api/downloads`);
-    if (!response.ok) return false;
-    const downloads = await response.json();
-    const task = downloads.find((download) => download.id === id);
-    if (!task || task.state === "failed" || task.state === "cancelled") return false;
-    if (task.downloaded > 0) return true;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  return false;
 }
 
 async function cancelEthifyDownload(id) {
@@ -156,6 +153,18 @@ async function cancelEthifyDownload(id) {
   throw new Error("Ethify did not stop the temporary download");
 }
 
+async function reportConnection() {
+  try {
+    await fetch(`${ETHIFI_URL}/api/browser-integration/heartbeat`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ extensionId: chrome.runtime.id }),
+    });
+  } catch {
+    // The app may be closed; the next heartbeat updates its status when available.
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message?.type === "ethify-alt-state" && Number.isInteger(sender.tab?.id)) {
     if (message.pressed) altPressedTabs.add(sender.tab.id);
@@ -170,5 +179,22 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 chrome.downloads.onCreated.addListener((item) => {
   void captureDownload(item);
 });
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.create("ethify-browser-status", { periodInMinutes: 0.5 });
+  void reportConnection();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  chrome.alarms.create("ethify-browser-status", { periodInMinutes: 0.5 });
+  void reportConnection();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "ethify-browser-status") void reportConnection();
+});
+
+chrome.alarms.create("ethify-browser-status", { periodInMinutes: 0.5 });
+void reportConnection();
 
 chrome.tabs.onRemoved.addListener((tabId) => altPressedTabs.delete(tabId));

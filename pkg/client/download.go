@@ -323,18 +323,29 @@ func (m *DownloadManager) startWithNetworksAndHeaders(ctx context.Context, targe
 	}
 	probes.Wait()
 
-	if len(networks) == 1 && errors.Is(results[0].err, errDownloadRangeUnsupported) {
+	rangedNetworks := make([]DownloadNetwork, 0, len(networks))
+	rangedResults := make([]probeResult, 0, len(results))
+	for i, result := range results {
+		if errors.Is(result.err, errDownloadRangeUnsupported) {
+			continue
+		}
+		if result.err != nil {
+			return DownloadSnapshot{}, fmt.Errorf("%s cannot reach this download: %w", networks[i].Name, result.err)
+		}
+		rangedNetworks = append(rangedNetworks, networks[i])
+		rangedResults = append(rangedResults, result)
+	}
+	if len(rangedNetworks) == 0 {
 		return m.startSingleAdapterFallback(target, networks[0], headers)
 	}
+	networks = rangedNetworks
+	results = rangedResults
 
 	size := results[0].probe.size
 	filename := results[0].probe.filename
 	etag := results[0].probe.etag
 	lastModified := results[0].probe.lastModified
 	for i, result := range results {
-		if result.err != nil {
-			return DownloadSnapshot{}, fmt.Errorf("%s cannot reach this download: %w", networks[i].Name, result.err)
-		}
 		if result.probe.size != size {
 			return DownloadSnapshot{}, fmt.Errorf("%s returned a different file size; the server cannot safely combine these paths", networks[i].Name)
 		}

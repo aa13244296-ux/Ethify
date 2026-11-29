@@ -1,0 +1,73 @@
+package client
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestValidBrowserExtensionID(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{id: "abcdefghijklmnopabcdefghijklmnop", want: true},
+		{id: "ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP"},
+		{id: "abcdefghijklmnopabcdefghijklmnop0"},
+		{id: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"},
+		{id: "abcdefghijklmnopabcdefghijklmnop/"},
+	}
+	for _, tt := range tests {
+		if got := validBrowserExtensionID(tt.id); got != tt.want {
+			t.Errorf("validBrowserExtensionID(%q) = %t, want %t", tt.id, got, tt.want)
+		}
+	}
+}
+
+func TestBuildBrowserNativeHostManifest(t *testing.T) {
+	id := "abcdefghijklmnopabcdefghijklmnop"
+	executable := filepath.Join(t.TempDir(), "Ethify.exe")
+	manifestBytes, err := buildBrowserNativeHostManifest(executable, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest browserNativeHostManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Name != browserNativeHostName || manifest.Type != "stdio" {
+		t.Fatalf("manifest identity = %q/%q", manifest.Name, manifest.Type)
+	}
+	if manifest.Path != executable {
+		t.Fatalf("manifest executable = %q, want %q", manifest.Path, executable)
+	}
+	if len(manifest.AllowedOrigins) != 1 || manifest.AllowedOrigins[0] != "chrome-extension://"+id+"/" {
+		t.Fatalf("manifest origins = %v", manifest.AllowedOrigins)
+	}
+}
+
+func TestBuildBrowserNativeHostManifestRejectsInvalidExtensionID(t *testing.T) {
+	if _, err := buildBrowserNativeHostManifest("Ethify.exe", "invalid"); err == nil {
+		t.Fatal("invalid extension ID was accepted")
+	}
+}
+
+func TestBrowserNativeMessagingRegistryCoversChromiumBrowsers(t *testing.T) {
+	for _, browser := range []string{
+		`Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\`,
+		`Software\Google\Chrome\NativeMessagingHosts\`,
+		`Software\Microsoft\Edge\NativeMessagingHosts\`,
+	} {
+		found := false
+		for _, path := range browserNativeMessagingRegistryPaths {
+			if strings.HasPrefix(path, browser) && strings.HasSuffix(path, browserNativeHostName) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("Native Messaging registry does not include %q", browser)
+		}
+	}
+}

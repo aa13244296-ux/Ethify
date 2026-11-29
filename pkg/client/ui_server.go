@@ -34,6 +34,8 @@ type UIServer struct {
 	profileMgr                   *profiles.Manager
 	downloads                    *DownloadManager
 	torrents                     *TorrentManager
+	browserIntegrationMu         sync.Mutex
+	browserIntegrationLastSeen   time.Time
 	systemTraffic                *systemTrafficMeter
 	localProxy                   *LocalProxyManager
 	localRouter                  localSystemRouter
@@ -119,6 +121,8 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	// API Routes
 	mux.HandleFunc("/api/status", u.handleStatus)
 	mux.HandleFunc("/api/download-networks", u.handleDownloadNetworks)
+	mux.HandleFunc("/api/browser-integration", u.handleBrowserIntegration)
+	mux.HandleFunc("/api/browser-integration/heartbeat", u.handleBrowserIntegrationHeartbeat)
 	mux.HandleFunc("/api/system-traffic", u.handleSystemTraffic)
 	mux.HandleFunc("/api/downloads", u.handleDownloads)
 	mux.HandleFunc("/api/downloads/probe", u.handleDownloadProbe)

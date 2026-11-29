@@ -22,6 +22,14 @@ var (
 )
 
 func main() {
+	if nativeMessagingHostRequested(os.Args[1:]) {
+		if err := runNativeMessagingHost(); err != nil {
+			log.Printf("Native Messaging host failed: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	attachParentConsole()
 
 	profileFlag := flag.String("profiles", "", "Path to profiles.json")
@@ -29,7 +37,6 @@ func main() {
 	noBrowserFlag := flag.Bool("no-browser", false, "Do not auto-open browser on startup")
 	daemonFlag := flag.Bool("daemon", false, "Run Ethify in the background")
 	daemonShortFlag := flag.Bool("d", false, "Run Ethify in the background (alias for -daemon)")
-	nativeHostFlag := flag.Bool("native-host", false, "Run the Chromium Native Messaging host")
 	restartAsAdminFlag := flag.Bool("restart-as-admin", false, "Restart after the current instance exits for Windows elevation")
 
 	// Direct CLI connection flags
@@ -48,14 +55,6 @@ func main() {
 		fmt.Printf("Ethify v%s\n", version)
 		return
 	}
-	if *nativeHostFlag {
-		if err := runNativeMessagingHost(); err != nil {
-			log.Printf("Native Messaging host failed: %v", err)
-			os.Exit(1)
-		}
-		return
-	}
-
 	if *restartAsAdminFlag {
 		if err := waitForExistingInstanceShutdown(*httpFlag); err != nil {
 			log.Fatalf("Elevated restart could not take over the existing Ethify instance: %v", err)

@@ -227,8 +227,13 @@ func TestDownloadManagerForwardsValidatedBrowserHeaders(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "session=valid" ||
 			r.Header.Get("User-Agent") != "Ethify browser test" ||
-			r.Header.Get("Referer") != "https://example.test/page" {
+			(r.URL.Path == "/redirect" && r.Header.Get("Referer") != "https://example.test/page") ||
+			(r.URL.Path != "/redirect" && r.Referer() == "") {
 			invalidHeader.Store(true)
+		}
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/protected.bin", http.StatusFound)
+			return
 		}
 		rangeHeader := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
 		bounds := strings.Split(rangeHeader, "-")
@@ -260,7 +265,7 @@ func TestDownloadManagerForwardsValidatedBrowserHeaders(t *testing.T) {
 		t.Fatal("header line break was accepted")
 	}
 
-	target, err := url.Parse(server.URL + "/protected.bin")
+	target, err := url.Parse(server.URL + "/redirect")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,6 +371,74 @@ func TestDownloadManagerFallsBackToSingleAdapterGetOnRange416(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("single-adapter fallback did not complete; initial state %q", initial.State)
+}
+
+func TestDownloadManagerFallsBackWhenAllAdaptersReturnRange416(t *testing.T) {
+	payload := []byte("multi-adapter-range-fallback")
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	var rangeRequests, fullRequests int
+	var requestsMu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestsMu.Lock()
+		if r.Header.Get("Range") != "" {
+			rangeRequests++
+			requestsMu.Unlock()
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		fullRequests++
+		requestsMu.Unlock()
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/unranged.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(t.TempDir(), "Downloads")
+	manager := NewDownloadManager(directory)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
+	initial, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
+		{InterfaceIndex: loopbackIndex, Name: "loopback A", Address: "127.0.0.1"},
+		{InterfaceIndex: loopbackIndex, Name: "loopback B", Address: "127.0.0.2"},
+	})
+	if err != nil {
+		t.Fatalf("start multi-adapter fallback download: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshots := manager.List()
+		if len(snapshots) == 1 && snapshots[0].State == "completed" {
+			actual, err := os.ReadFile(filepath.Join(directory, snapshots[0].Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(actual, payload) {
+				t.Fatalf("downloaded file = %q, want %q", actual, payload)
+			}
+			requestsMu.Lock()
+			defer requestsMu.Unlock()
+			if rangeRequests != 2 || fullRequests != 1 {
+				t.Fatalf("server saw %d range and %d full requests, want 2 and 1", rangeRequests, fullRequests)
+			}
+			if len(snapshots[0].Networks) != 1 {
+				t.Fatalf("fallback networks = %v, want one selected adapter", snapshots[0].Networks)
+			}
+			return
+		}
+		if len(snapshots) == 1 && snapshots[0].State == "failed" {
+			t.Fatalf("multi-adapter fallback download failed: %s", snapshots[0].Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("multi-adapter fallback did not complete; initial state %q", initial.State)
 }
 
 func TestDownloadManagerRecoversWhenRangeGets416MidTransfer(t *testing.T) {
