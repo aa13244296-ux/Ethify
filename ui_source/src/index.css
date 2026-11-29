@@ -3197,22 +3197,39 @@ select {
 }
 
 .transfer-toolbar {
-  height: 35px;
+  height: 43px;
   flex: none;
   gap: 0;
   overflow-x: auto;
-  padding: 3px 5px;
+  padding: 2px 5px;
   border-bottom: 1px solid #253044;
   background: #0e1520;
 }
 
 .toolbar-button {
-  min-height: 27px;
-  padding: 4px 10px;
+  display: inline-flex;
+  min-width: 62px;
+  min-height: 38px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 1px 7px;
   border-color: transparent;
   border-radius: 3px;
   color: #b6c3d1;
   font-size: 11px;
+}
+
+.toolbar-button svg {
+  width: 17px;
+  height: 17px;
+  color: #82a7b5;
+}
+
+.toolbar-button span {
+  line-height: 12px;
+  white-space: nowrap;
 }
 
 .toolbar-button:hover:not(:disabled) {
@@ -3552,44 +3569,40 @@ select {
 }
 
 .download-table th:nth-child(1),
-.download-table td:nth-child(1) { width: 20%; }
+.download-table td:nth-child(1) { width: 22%; }
 .download-table th:nth-child(2),
-.download-table td:nth-child(2) { width: 7%; }
+.download-table td:nth-child(2) { width: 8%; }
 .download-table th:nth-child(3),
-.download-table td:nth-child(3) { width: 9%; }
+.download-table td:nth-child(3) { width: 10%; }
 .download-table th:nth-child(4),
-.download-table td:nth-child(4) { width: 17%; }
+.download-table td:nth-child(4) { width: 18%; }
 .download-table th:nth-child(5),
-.download-table td:nth-child(5) { width: 9%; }
+.download-table td:nth-child(5) { width: 10%; }
 .download-table th:nth-child(6),
-.download-table td:nth-child(6) { width: 7%; }
+.download-table td:nth-child(6) { width: 9%; }
 .download-table th:nth-child(7),
-.download-table td:nth-child(7) { width: 7%; }
+.download-table td:nth-child(7) { width: 8%; }
 .download-table th:nth-child(8),
-.download-table td:nth-child(8) { width: 9%; }
-.download-table th:nth-child(9),
-.download-table td:nth-child(9) { width: 15%; }
+.download-table td:nth-child(8) { width: 15%; }
 
 .torrent-table th:nth-child(1),
-.torrent-table td:nth-child(1) { width: 17%; }
+.torrent-table td:nth-child(1) { width: 19%; }
 .torrent-table th:nth-child(2),
-.torrent-table td:nth-child(2) { width: 7%; }
+.torrent-table td:nth-child(2) { width: 8%; }
 .torrent-table th:nth-child(3),
-.torrent-table td:nth-child(3) { width: 8%; }
+.torrent-table td:nth-child(3) { width: 9%; }
 .torrent-table th:nth-child(4),
-.torrent-table td:nth-child(4) { width: 14%; }
+.torrent-table td:nth-child(4) { width: 16%; }
 .torrent-table th:nth-child(5),
-.torrent-table td:nth-child(5) { width: 8%; }
+.torrent-table td:nth-child(5) { width: 9%; }
 .torrent-table th:nth-child(6),
-.torrent-table td:nth-child(6) { width: 8%; }
+.torrent-table td:nth-child(6) { width: 9%; }
 .torrent-table th:nth-child(7),
-.torrent-table td:nth-child(7) { width: 7%; }
+.torrent-table td:nth-child(7) { width: 8%; }
 .torrent-table th:nth-child(8),
-.torrent-table td:nth-child(8) { width: 7%; }
+.torrent-table td:nth-child(8) { width: 8%; }
 .torrent-table th:nth-child(9),
-.torrent-table td:nth-child(9) { width: 8%; }
-.torrent-table th:nth-child(10),
-.torrent-table td:nth-child(10) { width: 16%; }
+.torrent-table td:nth-child(9) { width: 14%; }
 
 .transfer-table tbody tr {
   cursor: default;

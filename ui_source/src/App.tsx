@@ -225,7 +225,7 @@ function Icon({
   name,
   size = 18,
 }: {
-  name: "archive" | "bolt" | "check" | "download" | "ethernet" | "file" | "folder" | "link" | "music" | "pause" | "play" | "plus" | "queue" | "settings" | "video" | "wifi";
+  name: "archive" | "bolt" | "check" | "download" | "down" | "ethernet" | "file" | "folder" | "gauge" | "link" | "music" | "pause" | "play" | "plus" | "queue" | "remove" | "settings" | "stop" | "torrent" | "up" | "video" | "wifi";
   size?: number;
 }) {
   const paths: Record<typeof name, ReactNode> = {
@@ -239,6 +239,7 @@ function Icon({
         <path d="M5 21h14" />
       </>
     ),
+    down: <><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /></>,
     ethernet: (
       <>
         <rect x="3" y="5" width="18" height="13" rx="2" />
@@ -247,6 +248,7 @@ function Icon({
     ),
     file: <><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v6h5M10 14h6M10 17h6" /></>,
     folder: <path d="M3 6h7l2 2h9v11H3z" />,
+    gauge: <><path d="M4 19a8 8 0 1 1 16 0" /><path d="m12 16 5-6" /><circle cx="12" cy="16" r="1" /></>,
     link: (
       <>
         <path d="M10 13a5 5 0 0 0 7.07 0l2-2A5 5 0 0 0 12 3.93l-1.14 1.14" />
@@ -258,6 +260,7 @@ function Icon({
     play: <path d="m7 4 13 8-13 8V4Z" />,
     plus: <path d="M12 5v14M5 12h14" />,
     queue: <><path d="M4 6h16M4 12h11M4 18h8" /><path d="m18 15 3 3-3 3" /></>,
+    remove: <><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13" /><path d="M10 11v5M14 11v5" /></>,
     settings: (
       <>
         <circle cx="12" cy="12" r="3" />
@@ -272,6 +275,9 @@ function Icon({
         <circle cx="12" cy="18.5" r=".75" fill="currentColor" />
       </>
     ),
+    stop: <rect x="6" y="6" width="12" height="12" rx="1" />,
+    torrent: <><circle cx="12" cy="12" r="9" /><path d="m8 14 4-7 4 7M8 14h8" /></>,
+    up: <><path d="M12 21V9" /><path d="m7 14 5-5 5 5" /></>,
     video: <><rect x="3" y="5" width="13" height="14" rx="2" /><path d="m16 10 5-3v10l-5-3z" /></>,
   };
 
@@ -1502,16 +1508,16 @@ function App() {
           ))}
         </nav>
         <div className="transfer-toolbar" role="toolbar" aria-label="Transfer quick actions">
-          <button className="toolbar-button" onClick={() => { setActiveTab("downloads"); document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(); }} type="button">Add URL</button>
-          <button className="toolbar-button" onClick={() => setActiveTab("torrents")} type="button">Add Torrent</button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button">Resume</button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button">Pause</button>
-          <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button">Stop</button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => activeTab === "torrents" ? selectedTorrent && void stopTransfer("torrents", selectedTorrent.id) : selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button">Remove</button>
-          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button">Up</button>
-          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button">Down</button>
-          <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button">Speed Limiter</button>
-          <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button">Options</button>
+          <button className="toolbar-button" onClick={() => { setActiveTab("downloads"); document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(); }} type="button"><Icon name="plus" size={18} /><span>Add URL</span></button>
+          <button className="toolbar-button" onClick={() => setActiveTab("torrents")} type="button"><Icon name="torrent" size={18} /><span>Add Torrent</span></button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
+          <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => activeTab === "torrents" ? selectedTorrent && void stopTransfer("torrents", selectedTorrent.id) : selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button"><Icon name="remove" size={18} /><span>Remove</span></button>
+          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="up" size={18} /><span>Up</span></button>
+          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="down" size={18} /><span>Down</span></button>
+          <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button"><Icon name="gauge" size={18} /><span>Speed Limiter</span></button>
+          <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button"><Icon name="settings" size={18} /><span>Options</span></button>
         </div>
       </header>
 
@@ -2094,11 +2100,9 @@ function App() {
               {tableHeading("ETA", "eta", "torrent-eta")}
               {tableHeading("Connections", "connections", "torrent-peers")}
               {tableHeading("Added", "added", "torrent-added")}
-              <th>Actions</th>
             </tr></thead>
             <tbody>
               {sortedTorrentTasks.map((task) => {
-                const busy = ["metadata", "downloading", "cancelling", "resuming", "moving"].includes(task.state);
                 return (
                   <tr
                     className={selectedTorrent?.id === task.id ? "selected" : ""}
@@ -2123,32 +2127,10 @@ function App() {
                     <td>{estimatedTime(task.size, task.downloaded, task.speedBps)}</td>
                     <td>{task.peers}</td>
                     <td>{addedTime(task.addedAt)}</td>
-                    <td>
-                      <div className="transfer-actions">
-                        {(task.state === "metadata" || task.state === "downloading") && (
-                          <button className="quiet-button danger" onClick={() => void cancelTorrent(task.id)} type="button">Pause</button>
-                        )}
-                        {task.canResume && (
-                          <button className="quiet-button" disabled={selectedNetworks.length < 1} onClick={() => void resumeTorrent(task.id)} type="button">Resume</button>
-                        )}
-                        <button className="quiet-button danger" disabled={task.state === "completed" || task.state === "cancelled" || task.state === "moving"} onClick={() => void stopTransfer("torrents", task.id)} type="button">Stop</button>
-                        <button className="quiet-button" disabled={task.downloaded === 0} onClick={() => void openTransfer("torrents", task.id, "open")} type="button">Open</button>
-                        <button className="quiet-button" onClick={() => void openTransfer("torrents", task.id, "open-folder")} type="button">Folder</button>
-                        <button className="quiet-button" disabled={busy} onClick={() => beginMove("torrents", task.id, task.location)} type="button">Move</button>
-                      </div>
-                      {movingTransfer?.kind === "torrents" && movingTransfer.id === task.id && (
-                        <div className="move-location">
-                          <input aria-label="New torrent folder" onChange={(event) => setMoveDestination(event.target.value)} value={moveDestination} />
-                          <button className="quiet-button" onClick={() => void browseMoveDestination()} type="button">Browse</button>
-                          <button className="quiet-button" onClick={() => void moveTransfer()} type="button">Apply</button>
-                          <button className="quiet-button" onClick={() => setMovingTransfer(undefined)} type="button">Cancel</button>
-                        </div>
-                      )}
-                    </td>
                   </tr>
                 );
               })}
-              {sortedTorrentTasks.length === 0 && <tr><td className="transfer-empty" colSpan={10}>No torrents in the queue yet.</td></tr>}
+              {sortedTorrentTasks.length === 0 && <tr><td className="transfer-empty" colSpan={9}>No torrents in the queue yet.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -2392,11 +2374,9 @@ function App() {
                 {tableHeading("Time left", "eta", "download-eta")}
                 {tableHeading("Connections", "connections", "download-connections")}
                 {tableHeading("Added", "added", "download-added")}
-                <th>Actions</th>
               </tr></thead>
               <tbody>
                 {sortedDownloadTasks.map((task) => {
-                  const busy = ["downloading", "cancelling", "resuming", "moving"].includes(task.state);
                   return (
                     <tr
                       className={selectedDownload?.id === task.id ? "selected" : ""}
@@ -2420,32 +2400,10 @@ function App() {
                       <td>{estimatedTime(task.size, task.downloaded, task.speedBps)}</td>
                       <td>{task.networks.length}</td>
                       <td>{addedTime(task.addedAt)}</td>
-                      <td>
-                        <div className="transfer-actions">
-                          {(task.state === "downloading" || task.state === "cancelling") && (
-                            <button className="quiet-button danger" onClick={() => void cancelDownload(task.id)} type="button">Pause</button>
-                          )}
-                          {task.canResume && (
-                            <button className="quiet-button" disabled={selectedNetworks.length < 1} onClick={() => void resumeDownload(task.id)} type="button">Resume</button>
-                          )}
-                          <button className="quiet-button danger" disabled={task.state === "moving"} onClick={() => void stopTransfer("downloads", task.id)} type="button">Stop</button>
-                          <button className="quiet-button" disabled={task.state !== "completed"} onClick={() => void openTransfer("downloads", task.id, "open")} type="button">Open</button>
-                          <button className="quiet-button" onClick={() => void openTransfer("downloads", task.id, "open-folder")} type="button">Folder</button>
-                          <button className="quiet-button" disabled={busy} onClick={() => beginMove("downloads", task.id, task.location)} type="button">Move</button>
-                        </div>
-                        {movingTransfer?.kind === "downloads" && movingTransfer.id === task.id && (
-                          <div className="move-location">
-                            <input aria-label="New download folder" onChange={(event) => setMoveDestination(event.target.value)} value={moveDestination} />
-                            <button className="quiet-button" onClick={() => void browseMoveDestination()} type="button">Browse</button>
-                            <button className="quiet-button" onClick={() => void moveTransfer()} type="button">Apply</button>
-                            <button className="quiet-button" onClick={() => setMovingTransfer(undefined)} type="button">Cancel</button>
-                          </div>
-                        )}
-                      </td>
                     </tr>
                   );
                 })}
-                {sortedDownloadTasks.length === 0 && <tr><td className="transfer-empty" colSpan={9}>No transfers match this category.</td></tr>}
+                {sortedDownloadTasks.length === 0 && <tr><td className="transfer-empty" colSpan={8}>No transfers match this category.</td></tr>}
               </tbody>
             </table>
           </div>
