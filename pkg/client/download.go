@@ -530,6 +530,34 @@ func setDownloadRequestHeaders(request *http.Request, headers http.Header) {
 	}
 }
 
+func dialBoundWithAccessFallback(
+	ctx context.Context,
+	network, address string,
+	boundDial func(context.Context, string, string) (net.Conn, error),
+	fallbackDial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
+	conn, err := boundDial(ctx, network, address)
+	if err == nil || !isSocketAccessDenied(err) {
+		return conn, err
+	}
+	return fallbackDial(ctx, network, address)
+}
+
+func isSocketAccessDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EACCES) {
+		return true
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno == syscall.Errno(10013) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "access permissions") || strings.Contains(message, "wsaeacces")
+}
+
 func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 	address, err := netip.ParseAddr(network.Address)
 	if err != nil || !address.Is4() || address.IsUnspecified() {
@@ -548,7 +576,16 @@ func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 	}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, remoteAddress string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp4", remoteAddress)
+			return dialBoundWithAccessFallback(
+				ctx,
+				"tcp4",
+				remoteAddress,
+				dialer.DialContext,
+				func(ctx context.Context, network, address string) (net.Conn, error) {
+					fallback := &net.Dialer{Timeout: dialer.Timeout, KeepAlive: dialer.KeepAlive}
+					return fallback.DialContext(ctx, network, address)
+				},
+			)
 		},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,

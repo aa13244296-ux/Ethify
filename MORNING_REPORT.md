@@ -38,6 +38,7 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 
 ## HTTP, restart, and torrent hardening
 
+- Bound HTTP probe and download sockets now retry unbound when adapter-specific dialing fails with socket access-denied/WSAEACCES errors; other dial errors remain unchanged.
 - Existing HTTP range fallback, 416 range recovery, stale-address refresh, partial-file checkpoints, and app-restart resume paths remain intact.
 - Resume records now preserve Added timestamps and use partial-file mod time as a fallback.
 - Torrent resume records now preserve Added timestamps and use resume-record mod time as a fallback.
@@ -56,7 +57,7 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 - macOS arm64 headless cross-build (`CGO_ENABLED=0`): passed.
 - Local portable package rebuilt: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64`.
 - Portable ZIP: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64.zip`.
-- Portable ZIP SHA-256: `C6A16F74D828C6FF652C824E862A146779F75496AEEE795619894A4BCFB38B59`.
+- Portable ZIP SHA-256: `842D6A232D6154109CE7D615CC01BFCAA84C9E65A5268837D74F96D5C0BC50F2`.
 - Verified package contains `Ethify.exe` and `wintun.dll` beside it.
 - Launch verification passed: local API responded at `127.0.0.1:18889`, status was `disconnected`, Router was available, elevation was false for the normal process, and no transfers were active.
 - Taskbar shortcut updated to the rebuilt `D:\Ethifi\dist\Ethify-1.2.0-windows-x64\Ethify.exe`.

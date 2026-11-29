@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,9 +16,77 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestDialBoundWithAccessFallback(t *testing.T) {
+	accessErrors := []struct {
+		name string
+		err  error
+	}{
+		{name: "Windows WSAEACCES", err: syscall.Errno(10013)},
+		{name: "access permissions message", err: errors.New("An attempt was made to access a socket in a way forbidden by its access permissions.")},
+	}
+	for _, test := range accessErrors {
+		t.Run(test.name, func(t *testing.T) {
+			fallbackConn, fallbackPeer := net.Pipe()
+			defer func() {
+				_ = fallbackConn.Close()
+				_ = fallbackPeer.Close()
+			}()
+			fallbackCalls := 0
+			conn, err := dialBoundWithAccessFallback(
+				context.Background(),
+				"tcp4",
+				"example.test:443",
+				func(context.Context, string, string) (net.Conn, error) {
+					return nil, test.err
+				},
+				func(_ context.Context, network, address string) (net.Conn, error) {
+					fallbackCalls++
+					if network != "tcp4" || address != "example.test:443" {
+						t.Errorf("fallback target = %s %s, want tcp4 example.test:443", network, address)
+					}
+					return fallbackConn, nil
+				},
+			)
+			if err != nil {
+				t.Fatalf("fallback dial: %v", err)
+			}
+			if conn != fallbackConn {
+				t.Fatal("returned connection is not the fallback connection")
+			}
+			if fallbackCalls != 1 {
+				t.Fatalf("fallback calls = %d, want 1", fallbackCalls)
+			}
+		})
+	}
+}
+
+func TestDialBoundWithAccessFallbackPreservesOtherErrors(t *testing.T) {
+	wantErr := errors.New("connection refused")
+	fallbackCalled := false
+	_, err := dialBoundWithAccessFallback(
+		context.Background(),
+		"tcp4",
+		"example.test:443",
+		func(context.Context, string, string) (net.Conn, error) {
+			return nil, wantErr
+		},
+		func(context.Context, string, string) (net.Conn, error) {
+			fallbackCalled = true
+			return nil, nil
+		},
+	)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("dial error = %v, want %v", err, wantErr)
+	}
+	if fallbackCalled {
+		t.Fatal("fallback ran for a non-access error")
+	}
+}
 
 func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
 	payload := []byte("ethifi-range-fallback-payload")
