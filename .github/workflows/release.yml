@@ -132,7 +132,7 @@ jobs:
           tar -czvf release-artifacts/ethify-relay-${TAG}-linux-amd64.tar.gz -C pack-relay .
 
       - name: Upload Linux release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets-linux
           path: release-artifacts/*
@@ -183,7 +183,7 @@ jobs:
           tar -czf "release-artifacts/ethify-${TAG}-darwin-${GOARCH}.tar.gz" -C "pack-darwin-${GOARCH}" .
 
       - name: Upload macOS release asset
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets-darwin-${{ matrix.arch }}
           path: release-artifacts/*
@@ -247,7 +247,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup packaging failed." }
 
       - name: Upload Windows installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets-windows
           path: dist\installers\*
