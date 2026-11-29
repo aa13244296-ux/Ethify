@@ -421,8 +421,9 @@ function App() {
   const [selectedTorrentId, setSelectedTorrentId] = useState("");
   const [selectedDownloadId, setSelectedDownloadId] = useState("");
   const [activeTab, setActiveTab] = useState<"system" | "downloads" | "torrents">("downloads");
-  const [activeCategory, setActiveCategory] = useState("All Transfers");
-  const [expandedSidebar, setExpandedSidebar] = useState({ transfers: true, categories: true, network: true });
+  const [activeCategory, setActiveCategory] = useState("All Downloads");
+  const [activeTorrentCategory, setActiveTorrentCategory] = useState("All Torrents");
+  const [expandedSidebar, setExpandedSidebar] = useState({ downloads: true, categories: true, torrents: true, network: true });
   const [sidebarWidth, setSidebarWidth] = useState(204);
   const [tableSort, setTableSort] = useState<TransferSort>({ field: "name", direction: 1 });
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
@@ -509,7 +510,6 @@ function App() {
     task.state === "downloading" || task.state === "cancelling" || task.state === "resuming",
   ).length;
   const totalDownloadReceived = downloadTasks.reduce((total, task) => total + task.downloaded, 0);
-  const selectedTorrent = torrentTasks.find((task) => task.id === selectedTorrentId) ?? torrentTasks[0];
   const selectedDownload = downloadTasks.find((task) => task.id === selectedDownloadId) ?? downloadTasks[0];
   const visibleDownloadTasks = useMemo(() => {
     const category = activeCategory.toLowerCase();
@@ -521,13 +521,31 @@ function App() {
       return true;
     });
   }, [activeCategory, downloadTasks]);
+  const visibleTorrentTasks = useMemo(
+    () => torrentTasks.filter((task) => {
+      switch (activeTorrentCategory) {
+        case "Downloading":
+          return ["metadata", "downloading", "cancelling", "resuming"].includes(task.state);
+        case "Seeding":
+          return task.state === "seeding";
+        case "Completed":
+          return task.state === "completed";
+        case "Paused":
+          return task.state === "paused";
+        default:
+          return true;
+      }
+    }),
+    [activeTorrentCategory, torrentTasks],
+  );
+  const selectedTorrent = visibleTorrentTasks.find((task) => task.id === selectedTorrentId) ?? visibleTorrentTasks[0];
   const sortedDownloadTasks = useMemo(
     () => [...visibleDownloadTasks].sort((a, b) => compareTransfers(a, b, tableSort)),
     [visibleDownloadTasks, tableSort],
   );
   const sortedTorrentTasks = useMemo(
-    () => [...torrentTasks].sort((a, b) => compareTransfers(a, b, tableSort)),
-    [torrentTasks, tableSort],
+    () => [...visibleTorrentTasks].sort((a, b) => compareTransfers(a, b, tableSort)),
+    [visibleTorrentTasks, tableSort],
   );
   const tableHeading = (label: string, field: TransferSortField, key: string) => (
     <th
@@ -1636,48 +1654,19 @@ function App() {
           <div className="sidebar-scroll">
             <section className="sidebar-section">
               <button
-                aria-controls="sidebar-transfers"
-                aria-expanded={expandedSidebar.transfers}
+                aria-controls="sidebar-downloads"
+                aria-expanded={expandedSidebar.downloads}
                 className="sidebar-group-heading"
-                onClick={() => setExpandedSidebar((current) => ({ ...current, transfers: !current.transfers }))}
+                onClick={() => setExpandedSidebar((current) => ({ ...current, downloads: !current.downloads }))}
                 type="button"
-              ><span>TRANSFERS</span><span className="sidebar-caret">{expandedSidebar.transfers ? "▾" : "▸"}</span></button>
-              {expandedSidebar.transfers && <div className="sidebar-section-items" id="sidebar-transfers">
+              ><span>DIRECT DOWNLOADS</span><span className="sidebar-caret">{expandedSidebar.downloads ? "▾" : "▸"}</span></button>
+              {expandedSidebar.downloads && <>
+              <div className="sidebar-section-items" id="sidebar-downloads">
                 {[
-                  { label: "All Transfers", icon: "download" as const, count: downloadTasks.length },
+                  { label: "All Downloads", icon: "download" as const, count: downloadTasks.length },
                   { label: "Downloading", icon: "play" as const, count: activeDownloadCount },
                   { label: "Completed", icon: "check" as const, count: downloadTasks.filter((task) => task.state === "completed").length },
                   { label: "Queued", icon: "queue" as const, count: downloadTasks.filter((task) => ["queued", "paused"].includes(task.state)).length },
-                  { label: "Torrents", icon: "link" as const, count: torrentTasks.length, torrents: true },
-                ].map((item) => (
-                  <button
-                    aria-current={item.torrents ? activeTab === "torrents" ? "page" : undefined : activeTab === "downloads" && activeCategory === item.label ? "page" : undefined}
-                    className={`sidebar-tab ${(item.torrents ? activeTab === "torrents" : activeTab === "downloads" && activeCategory === item.label) ? "active" : ""}`}
-                    key={item.label}
-                    onClick={() => {
-                      if (item.torrents) setActiveTab("torrents");
-                      else { setActiveTab("downloads"); setActiveCategory(item.label); }
-                    }}
-                    type="button"
-                  ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{item.count}</small></button>
-                ))}
-              </div>}
-            </section>
-            <section className="sidebar-section">
-              <button
-                aria-controls="sidebar-categories"
-                aria-expanded={expandedSidebar.categories}
-                className="sidebar-group-heading"
-                onClick={() => setExpandedSidebar((current) => ({ ...current, categories: !current.categories }))}
-                type="button"
-              ><span>CATEGORIES</span><span className="sidebar-caret">{expandedSidebar.categories ? "▾" : "▸"}</span></button>
-              {expandedSidebar.categories && <div className="sidebar-section-items" id="sidebar-categories">
-                {[
-                  { label: "Programs", icon: "bolt" as const },
-                  { label: "Videos", icon: "video" as const },
-                  { label: "Compressed", icon: "archive" as const },
-                  { label: "Music", icon: "music" as const },
-                  { label: "Documents", icon: "file" as const },
                 ].map((item) => (
                   <button
                     aria-current={activeTab === "downloads" && activeCategory === item.label ? "page" : undefined}
@@ -1685,7 +1674,60 @@ function App() {
                     key={item.label}
                     onClick={() => { setActiveTab("downloads"); setActiveCategory(item.label); }}
                     type="button"
-                  ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{downloadTasks.filter((task) => isInFileCategory(task.name, item.label)).length}</small></button>
+                  ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{item.count}</small></button>
+                ))}
+              </div>
+              <section className="sidebar-section sidebar-nested-section">
+                <button
+                  aria-controls="sidebar-categories"
+                  aria-expanded={expandedSidebar.categories}
+                  className="sidebar-group-heading"
+                  onClick={() => setExpandedSidebar((current) => ({ ...current, categories: !current.categories }))}
+                  type="button"
+                ><span>CATEGORIES</span><span className="sidebar-caret">{expandedSidebar.categories ? "▾" : "▸"}</span></button>
+                {expandedSidebar.categories && <div className="sidebar-section-items" id="sidebar-categories">
+                  {[
+                    { label: "Programs", icon: "bolt" as const },
+                    { label: "Videos", icon: "video" as const },
+                    { label: "Compressed", icon: "archive" as const },
+                    { label: "Music", icon: "music" as const },
+                    { label: "Documents", icon: "file" as const },
+                  ].map((item) => (
+                    <button
+                      aria-current={activeTab === "downloads" && activeCategory === item.label ? "page" : undefined}
+                      className={`sidebar-tab ${activeTab === "downloads" && activeCategory === item.label ? "active" : ""}`}
+                      key={item.label}
+                      onClick={() => { setActiveTab("downloads"); setActiveCategory(item.label); }}
+                      type="button"
+                    ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{downloadTasks.filter((task) => isInFileCategory(task.name, item.label)).length}</small></button>
+                  ))}
+                </div>}
+              </section>
+              </>}
+            </section>
+            <section className="sidebar-section">
+              <button
+                aria-controls="sidebar-torrents"
+                aria-expanded={expandedSidebar.torrents}
+                className="sidebar-group-heading"
+                onClick={() => setExpandedSidebar((current) => ({ ...current, torrents: !current.torrents }))}
+                type="button"
+              ><span>TORRENTS</span><span className="sidebar-caret">{expandedSidebar.torrents ? "▾" : "▸"}</span></button>
+              {expandedSidebar.torrents && <div className="sidebar-section-items" id="sidebar-torrents">
+                {[
+                  { label: "All Torrents", icon: "torrent" as const, count: torrentTasks.length },
+                  { label: "Downloading", icon: "play" as const, count: activeTorrentCount },
+                  { label: "Seeding", icon: "up" as const, count: torrentTasks.filter((task) => task.state === "seeding").length },
+                  { label: "Completed", icon: "check" as const, count: torrentTasks.filter((task) => task.state === "completed").length },
+                  { label: "Paused", icon: "pause" as const, count: torrentTasks.filter((task) => task.state === "paused").length },
+                ].map((item) => (
+                  <button
+                    aria-current={activeTab === "torrents" && activeTorrentCategory === item.label ? "page" : undefined}
+                    className={`sidebar-tab ${activeTab === "torrents" && activeTorrentCategory === item.label ? "active" : ""}`}
+                    key={item.label}
+                    onClick={() => { setActiveTab("torrents"); setActiveTorrentCategory(item.label); }}
+                    type="button"
+                  ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{item.count}</small></button>
                 ))}
               </div>}
             </section>
@@ -2164,7 +2206,7 @@ function App() {
                   </tr>
                 );
               })}
-              {sortedTorrentTasks.length === 0 && <tr><td className="transfer-empty" colSpan={9}>No torrents in the queue yet.</td></tr>}
+              {sortedTorrentTasks.length === 0 && <tr><td className="transfer-empty" colSpan={9}>No torrents match this view.</td></tr>}
             </tbody>
           </table>
         </div>
