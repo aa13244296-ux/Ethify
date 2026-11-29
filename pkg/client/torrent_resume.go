@@ -244,7 +244,7 @@ func (m *TorrentManager) Resume(ctx context.Context, id string, interfaceIndices
 	return task.snapshot(), nil
 }
 
-func (m *TorrentManager) Discard(id string) error {
+func (m *TorrentManager) Discard(id string, deleteFiles ...bool) error {
 	m.mu.RLock()
 	task := m.tasks[id]
 	m.mu.RUnlock()
@@ -258,6 +258,14 @@ func (m *TorrentManager) Discard(id string) error {
 	}
 	if err := task.removeResumeState(); err != nil {
 		return fmt.Errorf("remove torrent resume data: %w", err)
+	}
+	if len(deleteFiles) > 0 && deleteFiles[0] {
+		dataPath, err := torrentDataPath(task.outputDir, task.name)
+		if err == nil {
+			if err := os.RemoveAll(dataPath); err != nil {
+				return fmt.Errorf("remove torrent data: %w", err)
+			}
+		}
 	}
 	task.state = "cancelled"
 	task.err = ""

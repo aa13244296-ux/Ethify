@@ -3974,6 +3974,29 @@ select {
   font-size: 9px;
 }
 
+.remove-confirm-modal {
+  max-width: 430px;
+}
+
+.remove-delete-files {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 1px solid #263244;
+  border-radius: 4px;
+  color: #c6d1de;
+  background: #0d1420;
+  font-size: 11px;
+}
+
+.remove-delete-files input {
+  width: 15px;
+  height: 15px;
+  accent-color: #49c9aa;
+}
+
 .app-shell .notice {
   padding: 5px 8px;
   border-radius: 3px;

@@ -1373,7 +1373,7 @@ func resolveDownloadNetworks(interfaceIndices []int) ([]DownloadNetwork, error) 
 	return selected, nil
 }
 
-func (m *DownloadManager) Discard(id string) error {
+func (m *DownloadManager) Discard(id string, deleteFiles ...bool) error {
 	m.mu.Lock()
 	task := m.tasks[id]
 	if task == nil {
@@ -1395,6 +1395,12 @@ func (m *DownloadManager) Discard(id string) error {
 	if err := task.removeResumeState(); err != nil {
 		m.mu.Unlock()
 		return err
+	}
+	if len(deleteFiles) > 0 && deleteFiles[0] {
+		if err := os.Remove(task.final); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.mu.Unlock()
+			return fmt.Errorf("remove downloaded file: %w", err)
+		}
 	}
 	delete(m.tasks, id)
 	delete(m.reserved, task.final)

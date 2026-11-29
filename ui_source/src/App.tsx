@@ -431,6 +431,8 @@ function App() {
   const [inspectorHeight, setInspectorHeight] = useState(188);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: "downloads" | "torrents"; id: string }>();
   const [propertiesTarget, setPropertiesTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
+  const [removeTarget, setRemoveTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
+  const [deleteTransferFiles, setDeleteTransferFiles] = useState(false);
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>({ freeBytes: 0, dhtNodes: 0 });
   const [tunnel, setTunnel] = useState<TunnelStatus>({
     state: "disconnected",
@@ -929,7 +931,7 @@ function App() {
     }
   }
 
-  async function stopTransfer(kind: "downloads" | "torrents", id: string) {
+  async function stopTransfer(kind: "downloads" | "torrents", id: string, deleteFiles = false) {
     const isDownloadQueue = kind === "downloads";
     const listPath = `/api/${kind}`;
     const cancelPath = `/api/${kind}/cancel`;
@@ -961,7 +963,7 @@ function App() {
       await api<{ success: boolean }>(discardPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
+        body: JSON.stringify({ id, deleteFiles }),
       });
       setNotice(isDownloadQueue
         ? "Stopped download and removed its partial file; completed files are kept."
@@ -1425,7 +1427,8 @@ function App() {
         else await cancelTorrent(id);
         break;
       case "remove":
-        await stopTransfer(kind, id);
+        setDeleteTransferFiles(false);
+        setRemoveTarget({ kind, id });
         break;
       case "copy":
         try {
@@ -1513,7 +1516,11 @@ function App() {
           <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
           <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
           <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => activeTab === "torrents" ? selectedTorrent && void stopTransfer("torrents", selectedTorrent.id) : selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button"><Icon name="remove" size={18} /><span>Remove</span></button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => {
+            setDeleteTransferFiles(false);
+            if (activeTab === "torrents" && selectedTorrent) setRemoveTarget({ kind: "torrents", id: selectedTorrent.id });
+            if (activeTab === "downloads" && selectedDownload) setRemoveTarget({ kind: "downloads", id: selectedDownload.id });
+          }} type="button"><Icon name="remove" size={18} /><span>Remove</span></button>
           <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="up" size={18} /><span>Up</span></button>
           <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="down" size={18} /><span>Down</span></button>
           <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button"><Icon name="gauge" size={18} /><span>Speed Limiter</span></button>
@@ -1592,6 +1599,33 @@ function App() {
                 <div><dt>Source</dt><dd title={task.source}>{task.source}</dd></div>
                 <div><dt>Location</dt><dd title={task.location}>{task.location}</dd></div>
               </dl>
+            </section>
+          </div>
+        );
+      })()}
+      {removeTarget && (() => {
+        const task = removeTarget.kind === "downloads"
+          ? downloadTasks.find((item) => item.id === removeTarget.id)
+          : torrentTasks.find((item) => item.id === removeTarget.id);
+        if (!task) return null;
+        return (
+          <div className="download-confirm-backdrop" onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRemoveTarget(undefined);
+          }} role="presentation">
+            <section aria-labelledby="remove-transfer-title" aria-modal="true" className="download-confirm-modal remove-confirm-modal" role="dialog">
+              <div className="download-confirm-heading">
+                <div><p className="eyebrow">REMOVE TRANSFER</p><h2 id="remove-transfer-title">{task.name}</h2></div>
+                <button className="quiet-button" onClick={() => setRemoveTarget(undefined)} type="button">Close</button>
+              </div>
+              <label className="remove-delete-files"><input checked={deleteTransferFiles} onChange={(event) => setDeleteTransferFiles(event.target.checked)} type="checkbox" /><span>Also delete downloaded files from disk</span></label>
+              <p className="refresh-address-note">Partial data and resume information will be removed. Completed files are kept unless deletion is selected.</p>
+              <div className="download-confirm-actions">
+                <button className="quiet-button" onClick={() => setRemoveTarget(undefined)} type="button">Cancel</button>
+                <button className="primary-button danger" onClick={async () => {
+                  await stopTransfer(removeTarget.kind, removeTarget.id, deleteTransferFiles);
+                  setRemoveTarget(undefined);
+                }} type="button">Remove</button>
+              </div>
             </section>
           </div>
         );
@@ -2442,6 +2476,8 @@ function App() {
               ["Resume", "resume", !task.canResume],
               ["Pause", "pause", !active],
               ["Stop", "stop", !active],
+              ["Move Up in Queue", "move-up", true],
+              ["Move Down in Queue", "move-down", true],
               ["Refresh URL", "refresh", contextMenu.kind !== "downloads" || !["paused", "failed"].includes(task.state)],
               ["Copy Link / Magnet", "copy", false],
               ["Properties", "properties", false],

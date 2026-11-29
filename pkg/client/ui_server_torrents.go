@@ -48,7 +48,8 @@ func (u *UIServer) handleCancelTorrent(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		DeleteFiles bool   `json:"deleteFiles"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid torrent cancel request: "+err.Error())
@@ -134,13 +135,14 @@ func (u *UIServer) handleDiscardTorrent(w http.ResponseWriter, r *http.Request) 
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		DeleteFiles bool   `json:"deleteFiles"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid torrent discard request: "+err.Error())
 		return
 	}
-	if err := u.torrents.Discard(request.ID); err != nil {
+	if err := u.torrents.Discard(request.ID, request.DeleteFiles); err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}

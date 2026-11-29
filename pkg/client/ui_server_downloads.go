@@ -125,7 +125,8 @@ func (u *UIServer) handleCancelDownload(w http.ResponseWriter, r *http.Request) 
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		DeleteFiles bool   `json:"deleteFiles"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid cancel request: "+err.Error())
@@ -205,13 +206,14 @@ func (u *UIServer) handleDiscardDownload(w http.ResponseWriter, r *http.Request)
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		DeleteFiles bool   `json:"deleteFiles"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid discard request: "+err.Error())
 		return
 	}
-	if err := u.downloads.Discard(request.ID); err != nil {
+	if err := u.downloads.Discard(request.ID, request.DeleteFiles); err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}

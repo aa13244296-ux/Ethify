@@ -53,7 +53,7 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 - macOS arm64 headless cross-build (`CGO_ENABLED=0`): passed.
 - Local portable package rebuilt: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64`.
 - Portable ZIP: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64.zip`.
-- Portable ZIP SHA-256: `D86D0CDFA52FD6ACEA1004CC6F576653BCA388167B513E3698393D34B1A312EE`.
+- Portable ZIP SHA-256: `F7CE48867BC48CDCE8487C3B44DA496DD6300212935F8126A768108629B034E7`.
 - Verified package contains `Ethify.exe` and `wintun.dll` beside it.
 - Launch verification passed: local API responded at `127.0.0.1:18889`, status was `disconnected`, Router was available, elevation was false for the normal process, and no transfers were active.
 - Taskbar shortcut updated to the rebuilt `D:\Ethifi\dist\Ethify-1.2.0-windows-x64\Ethify.exe`.
