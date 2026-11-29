@@ -24,6 +24,7 @@ type DownloadNetwork = Network & {
 type Download = {
   id: string;
   name: string;
+  addedAt: string;
   state: string;
   source: string;
   location: string;
@@ -39,6 +40,7 @@ type Download = {
 type TorrentDownload = {
   id: string;
   name: string;
+  addedAt: string;
   state: string;
   source: string;
   location: string;
@@ -69,6 +71,7 @@ type DesktopBridge = {
   ToggleMaximize: () => void;
   Hide: () => void;
   Quit: () => void;
+  RestartAsAdministrator: () => Promise<void>;
   PickDirectory: () => Promise<string>;
   PickTorrentFile: () => Promise<string>;
   Notify: (title: string, message: string) => Promise<void>;
@@ -192,6 +195,18 @@ type TunnelStatus = {
 };
 
 const linkColors = ["#e9a65a", "#69aaa0", "#7d89be", "#c47c7c"];
+const categoryExtensions: Record<string, string[]> = {
+  programs: ["exe", "msi", "app", "deb", "rpm", "dmg", "pkg"],
+  videos: ["mp4", "mkv", "mov", "avi", "webm", "m3u8"],
+  compressed: ["zip", "7z", "rar", "gz", "tar", "bz2"],
+  music: ["mp3", "m4a", "flac", "wav", "ogg", "aac"],
+  documents: ["pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx"],
+};
+
+function isInFileCategory(name: string, category: string) {
+  const extension = name.split(".").pop()?.toLowerCase() ?? "";
+  return categoryExtensions[category.toLowerCase()]?.includes(extension) ?? false;
+}
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -210,11 +225,13 @@ function Icon({
   name,
   size = 18,
 }: {
-  name: "bolt" | "download" | "ethernet" | "link" | "pause" | "play" | "plus" | "settings" | "wifi";
+  name: "archive" | "bolt" | "check" | "download" | "ethernet" | "file" | "folder" | "link" | "music" | "pause" | "play" | "plus" | "queue" | "settings" | "video" | "wifi";
   size?: number;
 }) {
   const paths: Record<typeof name, ReactNode> = {
+    archive: <><path d="M4 4h16v4H4z" /><path d="M5 8v12h14V8M10 12h4" /></>,
     bolt: <path d="M13 2 4 14h7l-1 8 10-12h-7l1-8Z" />,
+    check: <path d="m5 12 4 4L19 6" />,
     download: (
       <>
         <path d="M12 3v12" />
@@ -228,15 +245,19 @@ function Icon({
         <path d="M8 18v3M16 18v3M8 9v3M12 9v3M16 9v3M6 21h12" />
       </>
     ),
+    file: <><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v6h5M10 14h6M10 17h6" /></>,
+    folder: <path d="M3 6h7l2 2h9v11H3z" />,
     link: (
       <>
         <path d="M10 13a5 5 0 0 0 7.07 0l2-2A5 5 0 0 0 12 3.93l-1.14 1.14" />
         <path d="M14 11a5 5 0 0 0-7.07 0l-2 2A5 5 0 0 0 12 20.07l1.14-1.14" />
       </>
     ),
+    music: <><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></>,
     pause: <path d="M8 5h3v14H8zM15 5h3v14h-3z" />,
     play: <path d="m7 4 13 8-13 8V4Z" />,
     plus: <path d="M12 5v14M5 12h14" />,
+    queue: <><path d="M4 6h16M4 12h11M4 18h8" /><path d="m18 15 3 3-3 3" /></>,
     settings: (
       <>
         <circle cx="12" cy="12" r="3" />
@@ -251,6 +272,7 @@ function Icon({
         <circle cx="12" cy="18.5" r=".75" fill="currentColor" />
       </>
     ),
+    video: <><rect x="3" y="5" width="13" height="14" rx="2" /><path d="m16 10 5-3v10l-5-3z" /></>,
   };
 
   return (
@@ -319,6 +341,64 @@ function estimatedTime(size: number, downloaded: number, bytesPerSecond: number)
   return `${seconds}s`;
 }
 
+type TransferSortField = "name" | "size" | "state" | "progress" | "speed" | "upload" | "eta" | "peers" | "connections" | "added";
+type TransferRecord = Download | TorrentDownload;
+type TransferSort = { field: TransferSortField; direction: 1 | -1 };
+
+function transferSortValue(task: TransferRecord, field: TransferSortField): string | number {
+  switch (field) {
+    case "name": return task.name.toLocaleLowerCase();
+    case "size": return task.size;
+    case "state": return task.state;
+    case "progress": return task.progress;
+    case "speed": return task.speedBps;
+    case "upload": return "uploadSpeedBps" in task ? task.uploadSpeedBps : 0;
+    case "eta": return task.speedBps > 0 ? Math.max(0, task.size - task.downloaded) / task.speedBps : Number.POSITIVE_INFINITY;
+    case "peers": return "peers" in task ? task.peers : 0;
+    case "connections": return "peers" in task ? task.peers : task.networks.length;
+    case "added": return Date.parse(task.addedAt) || 0;
+  }
+}
+
+function addedTime(timestamp: string) {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+function compareTransfers(a: TransferRecord, b: TransferRecord, sort: TransferSort) {
+  const left = transferSortValue(a, sort.field);
+  const right = transferSortValue(b, sort.field);
+  const comparison = typeof left === "string" && typeof right === "string"
+    ? left.localeCompare(right)
+    : Number(left) - Number(right);
+  return comparison * sort.direction;
+}
+
+function SortHeading({
+  label,
+  field,
+  sort,
+  onSort,
+}: {
+  label: string;
+  field: TransferSortField;
+  sort: TransferSort;
+  onSort: (field: TransferSortField) => void;
+}) {
+  const active = sort.field === field;
+  return (
+    <button
+      aria-label={`Sort by ${label}`}
+      aria-sort={active ? sort.direction === 1 ? "ascending" : "descending" : "none"}
+      className="table-sort"
+      onClick={() => onSort(field)}
+      type="button"
+    >
+      {label}<span aria-hidden="true">{active ? sort.direction === 1 ? "▲" : "▼" : ""}</span>
+    </button>
+  );
+}
+
 function parentFolder(path: string) {
   const cleanPath = path.replace(/[\\/]+$/, "");
   const separator = Math.max(cleanPath.lastIndexOf("/"), cleanPath.lastIndexOf("\\"));
@@ -334,12 +414,17 @@ function App() {
   const [torrentTasks, setTorrentTasks] = useState<TorrentDownload[]>([]);
   const [selectedTorrentId, setSelectedTorrentId] = useState("");
   const [selectedDownloadId, setSelectedDownloadId] = useState("");
-  const [activeTab, setActiveTab] = useState<"system" | "downloads" | "torrents">("system");
+  const [activeTab, setActiveTab] = useState<"system" | "downloads" | "torrents">("downloads");
   const [activeCategory, setActiveCategory] = useState("All Transfers");
+  const [expandedSidebar, setExpandedSidebar] = useState({ transfers: true, categories: true, network: true });
+  const [sidebarWidth, setSidebarWidth] = useState(204);
+  const [tableSort, setTableSort] = useState<TransferSort>({ field: "name", direction: 1 });
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const [openMenu, setOpenMenu] = useState("");
   const [inspectorTab, setInspectorTab] = useState("General");
   const [inspectorHeight, setInspectorHeight] = useState(188);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: "downloads" | "torrents"; id: string }>();
+  const [propertiesTarget, setPropertiesTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>({ freeBytes: 0, dhtNodes: 0 });
   const [tunnel, setTunnel] = useState<TunnelStatus>({
     state: "disconnected",
@@ -349,6 +434,7 @@ function App() {
     localRouter: { active: false, available: false, elevated: false, networks: [] },
   });
   const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [routerError, setRouterError] = useState("");
   const [rateCapDrafts, setRateCapDrafts] = useState<Record<number, string>>({});
   const [localProxy, setLocalProxy] = useState<LocalProxy>({
     running: false,
@@ -423,20 +509,28 @@ function App() {
       if (category === "downloading") return ["downloading", "cancelling", "resuming"].includes(task.state);
       if (category === "completed") return task.state === "completed";
       if (category === "queued") return ["queued", "paused"].includes(task.state);
-      if (["programs", "videos", "compressed", "music", "documents"].includes(category)) {
-        const extension = task.name.split(".").pop()?.toLowerCase() ?? "";
-        const extensions: Record<string, string[]> = {
-          programs: ["exe", "msi", "app", "deb", "rpm", "dmg", "pkg"],
-          videos: ["mp4", "mkv", "mov", "avi", "webm", "m3u8"],
-          compressed: ["zip", "7z", "rar", "gz", "tar", "bz2"],
-          music: ["mp3", "m4a", "flac", "wav", "ogg", "aac"],
-          documents: ["pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx"],
-        };
-        return extensions[category]?.includes(extension) ?? false;
-      }
+      if (category in categoryExtensions) return isInFileCategory(task.name, category);
       return true;
     });
   }, [activeCategory, downloadTasks]);
+  const sortedDownloadTasks = useMemo(
+    () => [...visibleDownloadTasks].sort((a, b) => compareTransfers(a, b, tableSort)),
+    [visibleDownloadTasks, tableSort],
+  );
+  const sortedTorrentTasks = useMemo(
+    () => [...torrentTasks].sort((a, b) => compareTransfers(a, b, tableSort)),
+    [torrentTasks, tableSort],
+  );
+  const tableHeading = (label: string, field: TransferSortField, key: string) => (
+    <th
+      aria-sort={tableSort.field === field ? tableSort.direction === 1 ? "ascending" : "descending" : "none"}
+      key={key}
+      style={{ width: columnWidths[key] }}
+    >
+      <SortHeading label={label} field={field} sort={tableSort} onSort={toggleSort} />
+      <span aria-label={`Resize ${label} column`} className="column-resizer" onPointerDown={(event) => startColumnResize(event, key)} role="separator" />
+    </th>
+  );
 
   useEffect(() => {
     if (!systemTraffic.supported) return;
@@ -932,22 +1026,50 @@ function App() {
 
   async function toggleSystemWide() {
     if (tunnelBusy) return;
+    const enabled = !tunnel.localRouter.active;
+    if (enabled && tunnel.localRouter.platform === "windows" && !tunnel.localRouter.elevated) {
+      const reason = "Windows Administrator permission is required to open or create the Wintun adapter and install system routes.";
+      setRouterError(reason);
+      setNotice(reason);
+      return;
+    }
     setTunnelBusy(true);
     try {
-      const enabled = !tunnel.localRouter.active;
       const status = await api<TunnelStatus["localRouter"]>("/api/local-router", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
       });
-      setTunnel((current) => ({ ...current, localRouter: status }));
+      setTunnel((current) => ({ ...current, localRouter: { ...status, lastError: "" } }));
+      setRouterError("");
       setNotice(enabled
         ? "Local system router enabled. Separate IPv4 connections are distributed across active adapters."
         : "Local system router disabled.");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not change system-wide tunnel state.");
+      const reason = error instanceof Error ? error.message : "Could not change system-wide router state.";
+      setRouterError(reason);
+      setNotice(reason);
     } finally {
       setTunnelBusy(false);
+    }
+  }
+
+  async function restartAsAdministrator() {
+    try {
+      const bridge = window.go?.main?.DesktopBridge;
+      if (bridge) {
+        await bridge.RestartAsAdministrator();
+        return;
+      }
+      const result = await api<{ success: boolean; status: string }>("/api/relaunch-admin", {
+        method: "POST",
+      });
+      if (!result.success) throw new Error(result.status);
+      setNotice("Windows elevation prompt started. Approve it to restart Ethify as Administrator.");
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Could not restart Ethify as Administrator.";
+      setRouterError(reason);
+      setNotice(reason);
     }
   }
 
@@ -1204,12 +1326,43 @@ function App() {
     setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 220), y: Math.min(event.clientY, window.innerHeight - 360), kind, id });
   }
 
+  function toggleSort(field: TransferSortField) {
+    setTableSort((current) => ({
+      field,
+      direction: current.field === field && current.direction === 1 ? -1 : 1,
+    }));
+  }
+
+  function startColumnResize(event: ReactPointerEvent<HTMLSpanElement>, key: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    const header = event.currentTarget.closest("th");
+    if (!header) return;
+    const startX = event.clientX;
+    const startWidth = header.getBoundingClientRect().width;
+    const move = (pointerEvent: PointerEvent) => {
+      setColumnWidths((current) => ({
+        ...current,
+        [key]: Math.max(56, Math.min(520, startWidth + pointerEvent.clientX - startX)),
+      }));
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointercancel", stop, { once: true });
+  }
+
   function startInspectorResize(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
     const startY = event.clientY;
     const startHeight = inspectorHeight;
     const move = (pointerEvent: PointerEvent) => {
-      setInspectorHeight(Math.max(120, Math.min(420, startHeight + startY - pointerEvent.clientY)));
+      const maxHeight = Math.min(420, Math.floor(window.innerHeight * 0.55));
+      setInspectorHeight(Math.max(120, Math.min(maxHeight, startHeight + startY - pointerEvent.clientY)));
     };
     const stop = () => {
       window.removeEventListener("pointermove", move);
@@ -1217,6 +1370,23 @@ function App() {
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop, { once: true });
+  }
+
+  function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    const move = (pointerEvent: PointerEvent) => {
+      setSidebarWidth(Math.max(160, Math.min(320, startWidth + pointerEvent.clientX - startX)));
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointercancel", stop, { once: true });
   }
 
   async function runContextAction(action: string) {
@@ -1227,6 +1397,8 @@ function App() {
       : torrentTasks.find((item) => item.id === id);
     setContextMenu(undefined);
     if (!task) return;
+    if (kind === "downloads") setSelectedDownloadId(id);
+    else setSelectedTorrentId(id);
     switch (action) {
       case "open":
         await openTransfer(kind, id, "open");
@@ -1243,6 +1415,9 @@ function App() {
         else await cancelTorrent(id);
         break;
       case "stop":
+        if (kind === "downloads") await cancelDownload(id);
+        else await cancelTorrent(id);
+        break;
       case "remove":
         await stopTransfer(kind, id);
         break;
@@ -1255,7 +1430,7 @@ function App() {
         }
         break;
       case "properties":
-        setInspectorTab("General");
+        setPropertiesTarget({ kind, id });
         break;
       case "refresh":
         if (kind !== "downloads") {
@@ -1263,10 +1438,6 @@ function App() {
         } else {
           setRefreshAddressDialog({ id, name: task.name, url: task.source });
         }
-        break;
-      case "up":
-      case "down":
-        setNotice("Queue order controls are not available while transfers start immediately.");
         break;
     }
   }
@@ -1294,11 +1465,8 @@ function App() {
               </span>
               <span>Ethify</span>
             </a>
-            <span className="titlebar-caption">Internet manager</span>
-          </div>
-          <div className="topbar-right">
             <span className={`router-badge ${tunnel.localRouter.active ? "active" : ""}`}>
-              {tunnel.localRouter.active ? "ROUTER ACTIVE" : "ROUTER OFF"}
+              ROUTER {tunnel.localRouter.active ? "ON" : "OFF"}
             </span>
           </div>
           <div className="window-controls" aria-label="Window controls">
@@ -1336,10 +1504,10 @@ function App() {
         <div className="transfer-toolbar" role="toolbar" aria-label="Transfer quick actions">
           <button className="toolbar-button" onClick={() => { setActiveTab("downloads"); document.querySelector<HTMLInputElement>('[aria-label="Download URL"]')?.focus(); }} type="button">Add URL</button>
           <button className="toolbar-button" onClick={() => setActiveTab("torrents")} type="button">Add Torrent</button>
-          <button className="toolbar-button" disabled={!selectedDownload?.canResume} onClick={() => selectedDownload && void resumeDownload(selectedDownload.id)} type="button">Resume</button>
-          <button className="toolbar-button" disabled={!selectedDownload || selectedDownload.state !== "downloading"} onClick={() => selectedDownload && void cancelDownload(selectedDownload.id)} type="button">Pause</button>
-          <button className="toolbar-button danger" disabled={!selectedDownload} onClick={() => selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button">Stop</button>
-          <button className="toolbar-button" disabled={!selectedDownload} onClick={() => selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button">Remove</button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button">Resume</button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button">Pause</button>
+          <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button">Stop</button>
+          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => activeTab === "torrents" ? selectedTorrent && void stopTransfer("torrents", selectedTorrent.id) : selectedDownload && void stopTransfer("downloads", selectedDownload.id)} type="button">Remove</button>
           <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button">Up</button>
           <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button">Down</button>
           <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button">Speed Limiter</button>
@@ -1396,38 +1564,125 @@ function App() {
           </form>
         </div>
       )}
+      {propertiesTarget && (() => {
+        const task = propertiesTarget.kind === "downloads"
+          ? downloadTasks.find((item) => item.id === propertiesTarget.id)
+          : torrentTasks.find((item) => item.id === propertiesTarget.id);
+        if (!task) return null;
+        return (
+          <div className="download-confirm-backdrop" onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPropertiesTarget(undefined);
+          }} role="presentation">
+            <section aria-labelledby="transfer-properties-title" aria-modal="true" className="download-confirm-modal" role="dialog">
+              <div className="download-confirm-heading">
+                <div><p className="eyebrow">TRANSFER PROPERTIES</p><h2 id="transfer-properties-title">{task.name}</h2></div>
+                <button className="quiet-button" onClick={() => setPropertiesTarget(undefined)} type="button">Close</button>
+              </div>
+              <dl className="download-confirm-grid">
+                <div><dt>Status</dt><dd>{task.state}</dd></div>
+                <div><dt>Size</dt><dd>{fileSize(task.size)}</dd></div>
+                <div><dt>Progress</dt><dd>{task.progress.toFixed(1)}%</dd></div>
+                <div><dt>Added</dt><dd>{addedTime(task.addedAt)}</dd></div>
+                <div><dt>Source</dt><dd title={task.source}>{task.source}</dd></div>
+                <div><dt>Location</dt><dd title={task.location}>{task.location}</dd></div>
+              </dl>
+            </section>
+          </div>
+        );
+      })()}
 
-      <div className="dashboard-layout">
-        <nav className="sidebar-nav" aria-label="Dashboard sections" role="tablist" aria-orientation="vertical">
-          {["All Transfers", "Downloading", "Completed", "Queued"].map((category) => (
+      <div className="dashboard-layout" style={{ gridTemplateColumns: `${sidebarWidth}px 5px minmax(0, 1fr)` }}>
+        <nav className="sidebar-nav" aria-label="Dashboard sections">
+          <div className="sidebar-scroll">
+            <section className="sidebar-section">
+              <button
+                aria-controls="sidebar-transfers"
+                aria-expanded={expandedSidebar.transfers}
+                className="sidebar-group-heading"
+                onClick={() => setExpandedSidebar((current) => ({ ...current, transfers: !current.transfers }))}
+                type="button"
+              ><span>TRANSFERS</span><span className="sidebar-caret">{expandedSidebar.transfers ? "▾" : "▸"}</span></button>
+              {expandedSidebar.transfers && <div className="sidebar-section-items" id="sidebar-transfers">
+                {[
+                  { label: "All Transfers", icon: "download" as const, count: downloadTasks.length },
+                  { label: "Downloading", icon: "play" as const, count: activeDownloadCount },
+                  { label: "Completed", icon: "check" as const, count: downloadTasks.filter((task) => task.state === "completed").length },
+                  { label: "Queued", icon: "queue" as const, count: downloadTasks.filter((task) => ["queued", "paused"].includes(task.state)).length },
+                  { label: "Torrents", icon: "link" as const, count: torrentTasks.length, torrents: true },
+                ].map((item) => (
+                  <button
+                    aria-current={item.torrents ? activeTab === "torrents" ? "page" : undefined : activeTab === "downloads" && activeCategory === item.label ? "page" : undefined}
+                    className={`sidebar-tab ${(item.torrents ? activeTab === "torrents" : activeTab === "downloads" && activeCategory === item.label) ? "active" : ""}`}
+                    key={item.label}
+                    onClick={() => {
+                      if (item.torrents) setActiveTab("torrents");
+                      else { setActiveTab("downloads"); setActiveCategory(item.label); }
+                    }}
+                    type="button"
+                  ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{item.count}</small></button>
+                ))}
+              </div>}
+            </section>
+            <section className="sidebar-section">
+              <button
+                aria-controls="sidebar-categories"
+                aria-expanded={expandedSidebar.categories}
+                className="sidebar-group-heading"
+                onClick={() => setExpandedSidebar((current) => ({ ...current, categories: !current.categories }))}
+                type="button"
+              ><span>CATEGORIES</span><span className="sidebar-caret">{expandedSidebar.categories ? "▾" : "▸"}</span></button>
+              {expandedSidebar.categories && <div className="sidebar-section-items" id="sidebar-categories">
+                {[
+                  { label: "Programs", icon: "bolt" as const },
+                  { label: "Videos", icon: "video" as const },
+                  { label: "Compressed", icon: "archive" as const },
+                  { label: "Music", icon: "music" as const },
+                  { label: "Documents", icon: "file" as const },
+                ].map((item) => (
+                  <button
+                    aria-current={activeTab === "downloads" && activeCategory === item.label ? "page" : undefined}
+                    className={`sidebar-tab ${activeTab === "downloads" && activeCategory === item.label ? "active" : ""}`}
+                    key={item.label}
+                    onClick={() => { setActiveTab("downloads"); setActiveCategory(item.label); }}
+                    type="button"
+                  ><Icon name={item.icon} size={14} /><span>{item.label}</span><small>{downloadTasks.filter((task) => isInFileCategory(task.name, item.label)).length}</small></button>
+                ))}
+              </div>}
+            </section>
+          </div>
+          <section className="sidebar-section sidebar-network">
             <button
-              aria-selected={activeTab === "downloads" && activeCategory === category}
-              className={`sidebar-tab ${activeTab === "downloads" && activeCategory === category ? "active" : ""}`}
-              key={category}
-              onClick={() => { setActiveTab("downloads"); setActiveCategory(category); }}
-              role="tab"
+              aria-controls="sidebar-network"
+              aria-expanded={expandedSidebar.network}
+              className="sidebar-group-heading"
+              onClick={() => setExpandedSidebar((current) => ({ ...current, network: !current.network }))}
               type="button"
-            ><span>{category}</span><small>{category === "All Transfers" ? downloadTasks.length : category === "Downloading" ? activeDownloadCount : category === "Completed" ? downloadTasks.filter((task) => task.state === "completed").length : downloadTasks.filter((task) => ["queued", "paused"].includes(task.state)).length}</small></button>
-          ))}
-          <span className="sidebar-divider" />
-          {["Programs", "Videos", "Compressed", "Music", "Documents"].map((category) => (
-            <button
-              aria-selected={activeTab === "downloads" && activeCategory === category}
-              className={`sidebar-tab ${activeTab === "downloads" && activeCategory === category ? "active" : ""}`}
-              onClick={() => { setActiveTab("downloads"); setActiveCategory(category); }}
-              role="tab"
-              type="button"
-              key={category}
-            ><span>{category}</span></button>
-          ))}
-          <span className="sidebar-divider" />
-          <button className={`sidebar-tab ${activeTab === "system" ? "active" : ""}`} onClick={() => setActiveTab("system")} role="tab" aria-selected={activeTab === "system"} type="button">
-            <Icon name="ethernet" size={18} /><span>System-wide Multi-WAN Router</span>
-          </button>
-          <button className={`sidebar-tab ${activeTab === "torrents" ? "active" : ""}`} onClick={() => setActiveTab("torrents")} role="tab" aria-selected={activeTab === "torrents"} type="button">
-            <Icon name="link" size={18} /><span>Torrents</span><small>{torrentTasks.length}</small>
-          </button>
+            ><span>NETWORK</span><span className="sidebar-caret">{expandedSidebar.network ? "▾" : "▸"}</span></button>
+            {expandedSidebar.network && <div className="sidebar-section-items" id="sidebar-network">
+              <button
+                aria-current={activeTab === "system" ? "page" : undefined}
+                className={`sidebar-tab ${activeTab === "system" ? "active" : ""}`}
+                onClick={() => setActiveTab("system")}
+                type="button"
+              ><Icon name="ethernet" size={14} /><span>Multi-WAN Router</span><small className={`sidebar-state ${tunnel.localRouter.active ? "on" : ""}`}>{tunnel.localRouter.active ? "ON" : "OFF"}</small></button>
+            </div>}
+          </section>
         </nav>
+        <div
+          aria-label="Resize sidebar"
+          aria-orientation="vertical"
+          aria-valuemax={320}
+          aria-valuemin={160}
+          aria-valuenow={sidebarWidth}
+          className="sidebar-splitter"
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") setSidebarWidth((width) => Math.max(160, width - 12));
+            if (event.key === "ArrowRight") setSidebarWidth((width) => Math.min(320, width + 12));
+          }}
+          onPointerDown={startSidebarResize}
+          role="separator"
+          tabIndex={0}
+        />
         <div className="dashboard-content">
       <div className="system-panel">
       <section className="page-heading" id="system-wide-heading">
@@ -1490,13 +1745,18 @@ function App() {
             <p className="router-egress-count">
               Direct egress: {tunnel.localRouter.activeEgress ?? 0} / {tunnel.localRouter.egressLimit ?? 512} active
             </p>
-            {!tunnel.localRouter.active && !tunnel.localRouter.elevated && tunnel.localRouter.available && (
-              <p className="router-warning">Run Ethify as Administrator to install system routes.</p>
+            {!tunnel.localRouter.active && !tunnel.localRouter.elevated && tunnel.localRouter.available && tunnel.localRouter.platform === "windows" && (
+              <div className="router-elevation-banner" role="alert">
+                <span>{routerError || tunnel.localRouter.lastError || "Windows Administrator permission is required to open or create the Wintun adapter and install system routes."}</span>
+                <button className="quiet-button" onClick={() => void restartAsAdministrator()} type="button">Restart as Administrator</button>
+              </div>
             )}
             {tunnel.active && !tunnel.localRouter.active && (
               <p className="router-warning">Disconnect the relay tunnel before enabling local routing.</p>
             )}
-            {tunnel.localRouter.lastError && <p className="router-warning">{tunnel.localRouter.lastError}</p>}
+            {(routerError || tunnel.localRouter.lastError) && (tunnel.localRouter.platform !== "windows" || tunnel.localRouter.elevated) && (
+              <p className="router-warning" role="alert">{routerError || tunnel.localRouter.lastError}</p>
+            )}
             {!tunnel.localRouter.available && (
               <p className="router-warning">The Wintun system-wide router is Windows-only. Linux supports per-adapter meters, downloads, torrents, and the local proxy.</p>
             )}
@@ -1824,9 +2084,20 @@ function App() {
         {notice && <p className="notice" role="status">{notice}</p>}
         <div className="transfer-table-wrap">
           <table className="transfer-table torrent-table">
-            <thead><tr><th>Name</th><th>Size</th><th>Status</th><th>Progress</th><th>Down speed</th><th>Up speed</th><th>ETA</th><th>Peers</th><th>Actions</th></tr></thead>
+            <thead><tr>
+              {tableHeading("Name", "name", "torrent-name")}
+              {tableHeading("Size", "size", "torrent-size")}
+              {tableHeading("Status", "state", "torrent-state")}
+              {tableHeading("Progress", "progress", "torrent-progress")}
+              {tableHeading("Down speed", "speed", "torrent-download-speed")}
+              {tableHeading("Up speed", "upload", "torrent-upload-speed")}
+              {tableHeading("ETA", "eta", "torrent-eta")}
+              {tableHeading("Connections", "connections", "torrent-peers")}
+              {tableHeading("Added", "added", "torrent-added")}
+              <th>Actions</th>
+            </tr></thead>
             <tbody>
-              {torrentTasks.map((task) => {
+              {sortedTorrentTasks.map((task) => {
                 const busy = ["metadata", "downloading", "cancelling", "resuming", "moving"].includes(task.state);
                 return (
                   <tr
@@ -1851,6 +2122,7 @@ function App() {
                     <td>{speed(task.uploadSpeedBps)}</td>
                     <td>{estimatedTime(task.size, task.downloaded, task.speedBps)}</td>
                     <td>{task.peers}</td>
+                    <td>{addedTime(task.addedAt)}</td>
                     <td>
                       <div className="transfer-actions">
                         {(task.state === "metadata" || task.state === "downloading") && (
@@ -1876,7 +2148,7 @@ function App() {
                   </tr>
                 );
               })}
-              {torrentTasks.length === 0 && <tr><td className="transfer-empty" colSpan={9}>No torrents in the queue yet.</td></tr>}
+              {sortedTorrentTasks.length === 0 && <tr><td className="transfer-empty" colSpan={10}>No torrents in the queue yet.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -2111,9 +2383,19 @@ function App() {
           </div>
           <div className="transfer-table-wrap">
             <table className="transfer-table download-table">
-              <thead><tr><th>File name</th><th>Size</th><th>Status</th><th>Progress</th><th>Transfer rate</th><th>Time left</th><th>Actions</th></tr></thead>
+              <thead><tr>
+                {tableHeading("File name", "name", "download-name")}
+                {tableHeading("Size", "size", "download-size")}
+                {tableHeading("Status", "state", "download-state")}
+                {tableHeading("Progress", "progress", "download-progress")}
+                {tableHeading("Transfer rate", "speed", "download-speed")}
+                {tableHeading("Time left", "eta", "download-eta")}
+                {tableHeading("Connections", "connections", "download-connections")}
+                {tableHeading("Added", "added", "download-added")}
+                <th>Actions</th>
+              </tr></thead>
               <tbody>
-                {visibleDownloadTasks.map((task) => {
+                {sortedDownloadTasks.map((task) => {
                   const busy = ["downloading", "cancelling", "resuming", "moving"].includes(task.state);
                   return (
                     <tr
@@ -2136,6 +2418,8 @@ function App() {
                       </td>
                       <td>{speed(task.speedBps)}</td>
                       <td>{estimatedTime(task.size, task.downloaded, task.speedBps)}</td>
+                      <td>{task.networks.length}</td>
+                      <td>{addedTime(task.addedAt)}</td>
                       <td>
                         <div className="transfer-actions">
                           {(task.state === "downloading" || task.state === "cancelling") && (
@@ -2161,7 +2445,7 @@ function App() {
                     </tr>
                   );
                 })}
-                {visibleDownloadTasks.length === 0 && <tr><td className="transfer-empty" colSpan={7}>No transfers match this category.</td></tr>}
+                {sortedDownloadTasks.length === 0 && <tr><td className="transfer-empty" colSpan={9}>No transfers match this category.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -2200,9 +2484,7 @@ function App() {
               ["Resume", "resume", !task.canResume],
               ["Pause", "pause", !active],
               ["Stop", "stop", !active],
-              ["Move Up in Queue", "up", true],
-              ["Move Down in Queue", "down", true],
-              ["Refresh Download Address", "refresh", contextMenu.kind !== "downloads" || !["paused", "failed"].includes(task.state)],
+              ["Refresh URL", "refresh", contextMenu.kind !== "downloads" || !["paused", "failed"].includes(task.state)],
               ["Copy Link / Magnet", "copy", false],
               ["Properties", "properties", false],
               ["Remove", "remove", false],
@@ -2212,7 +2494,6 @@ function App() {
                 key={String(action)}
                 onClick={() => void runContextAction(String(action))}
                 role="menuitem"
-                title={action === "up" || action === "down" ? "Transfers currently start immediately; queue ordering is unavailable." : undefined}
                 type="button"
               >{label}</button>
             ));
