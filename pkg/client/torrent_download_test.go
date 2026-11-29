@@ -8,6 +8,89 @@ import (
 	"testing"
 )
 
+func TestTorrentManagerDiscardOptionallyDeletesDataFiles(t *testing.T) {
+	for _, deleteFiles := range []bool{false, true} {
+		t.Run(map[bool]string{false: "keep data", true: "delete data"}[deleteFiles], func(t *testing.T) {
+			root := t.TempDir()
+			manager := NewTorrentManager(root)
+			t.Cleanup(func() {
+				if err := manager.Close(); err != nil {
+					t.Errorf("close torrent manager: %v", err)
+				}
+			})
+
+			id := "delete-data-test"
+			name := "release"
+			dataPath := filepath.Join(root, name)
+			if err := os.MkdirAll(dataPath, 0700); err != nil {
+				t.Fatal(err)
+			}
+			filePath := filepath.Join(dataPath, "payload.bin")
+			if err := os.WriteFile(filePath, []byte("torrent data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			task := &torrentTask{
+				id:           id,
+				name:         name,
+				state:        "paused",
+				source:       "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+				outputDir:    root,
+				resumePath:   filepath.Join(manager.resumeDir, id+".json"),
+				metainfoPath: filepath.Join(manager.resumeDir, id+".torrent"),
+			}
+			if err := task.persistRecord(); err != nil {
+				t.Fatalf("persist torrent resume record: %v", err)
+			}
+			manager.tasks[id] = task
+
+			if err := manager.Discard(id, deleteFiles); err != nil {
+				t.Fatalf("discard torrent: %v", err)
+			}
+			_, err := os.Stat(dataPath)
+			if deleteFiles && !os.IsNotExist(err) {
+				t.Fatalf("torrent data remains after delete request, stat error = %v", err)
+			}
+			if !deleteFiles && err != nil {
+				t.Fatalf("torrent data should be preserved, stat error = %v", err)
+			}
+		})
+	}
+}
+
+func TestTorrentManagerDeleteFilesRejectsUnsafeSavedName(t *testing.T) {
+	root := t.TempDir()
+	manager := NewTorrentManager(root)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close torrent manager: %v", err)
+		}
+	})
+	id := "unsafe-delete-name"
+	task := &torrentTask{
+		id:           id,
+		name:         "..",
+		state:        "paused",
+		source:       "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+		outputDir:    root,
+		resumePath:   filepath.Join(manager.resumeDir, id+".json"),
+		metainfoPath: filepath.Join(manager.resumeDir, id+".torrent"),
+	}
+	if err := task.persistRecord(); err != nil {
+		t.Fatalf("persist torrent resume record: %v", err)
+	}
+	manager.tasks[id] = task
+
+	if err := manager.Discard(id, true); err == nil {
+		t.Fatal("delete request with unsafe torrent name unexpectedly succeeded")
+	}
+	if _, err := os.Stat(task.resumePath); err != nil {
+		t.Fatalf("failed deletion should retain resume state, stat error = %v", err)
+	}
+	if task.state != "paused" {
+		t.Fatalf("torrent state after rejected delete = %q, want paused", task.state)
+	}
+}
+
 func TestTorrentManagerValidatesSourceAndNetworkCount(t *testing.T) {
 	manager := NewTorrentManager(t.TempDir())
 	t.Cleanup(func() {

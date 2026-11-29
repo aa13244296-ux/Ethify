@@ -1388,6 +1388,12 @@ func (m *DownloadManager) Discard(id string, deleteFiles ...bool) error {
 		return fmt.Errorf("download is %s; pause it before discarding", state)
 	}
 	task.mu.Unlock()
+	if len(deleteFiles) > 0 && deleteFiles[0] {
+		if err := os.Remove(task.final); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.mu.Unlock()
+			return fmt.Errorf("remove downloaded file: %w", err)
+		}
+	}
 	if err := os.Remove(task.partPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.mu.Unlock()
 		return fmt.Errorf("remove partial download: %w", err)
@@ -1395,12 +1401,6 @@ func (m *DownloadManager) Discard(id string, deleteFiles ...bool) error {
 	if err := task.removeResumeState(); err != nil {
 		m.mu.Unlock()
 		return err
-	}
-	if len(deleteFiles) > 0 && deleteFiles[0] {
-		if err := os.Remove(task.final); err != nil && !errors.Is(err, os.ErrNotExist) {
-			m.mu.Unlock()
-			return fmt.Errorf("remove downloaded file: %w", err)
-		}
 	}
 	delete(m.tasks, id)
 	delete(m.reserved, task.final)

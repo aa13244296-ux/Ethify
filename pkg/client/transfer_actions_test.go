@@ -75,6 +75,62 @@ func TestDownloadManagerMovePreservesPartialResumeData(t *testing.T) {
 	}
 }
 
+func TestDownloadManagerDiscardOptionallyDeletesCompletedFile(t *testing.T) {
+	for _, deleteFiles := range []bool{false, true} {
+		t.Run(map[bool]string{false: "keep completed file", true: "delete completed file"}[deleteFiles], func(t *testing.T) {
+			root := t.TempDir()
+			manager := NewDownloadManager(root)
+			t.Cleanup(func() {
+				if err := manager.Close(); err != nil {
+					t.Errorf("close download manager: %v", err)
+				}
+			})
+
+			id := "0123456789abcdef"
+			finalPath := filepath.Join(root, "completed.bin")
+			partPath := finalPath + "." + id + ".part"
+			resumePath := filepath.Join(manager.resumeDir, id+".json")
+			for path, content := range map[string]string{
+				finalPath: "completed data",
+				partPath:  "partial data",
+			} {
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			task := &downloadTask{
+				id:         id,
+				name:       filepath.Base(finalPath),
+				state:      "completed",
+				final:      finalPath,
+				partPath:   partPath,
+				resumePath: resumePath,
+			}
+			manager.reserved[finalPath] = struct{}{}
+			if err := writeResumeState(resumePath, map[string]string{"id": id}); err != nil {
+				t.Fatal(err)
+			}
+			manager.tasks[id] = task
+
+			if err := manager.Discard(id, deleteFiles); err != nil {
+				t.Fatalf("discard download: %v", err)
+			}
+			_, err := os.Stat(finalPath)
+			if deleteFiles && !os.IsNotExist(err) {
+				t.Fatalf("completed file remains after delete request, stat error = %v", err)
+			}
+			if !deleteFiles && err != nil {
+				t.Fatalf("completed file should be preserved, stat error = %v", err)
+			}
+			for _, path := range []string{partPath, resumePath} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("discarded file %q still exists, stat error = %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTorrentManagerMovePausedDataAndPersistLocation(t *testing.T) {
 	root := t.TempDir()
 	manager := NewTorrentManager(root)

@@ -2386,6 +2386,8 @@ function App() {
             );
           })}
         </div>
+      </section>
+
         <section className="transfer-queue" aria-label="Download queue">
           <div className="transfer-queue-heading">
             <div><p className="eyebrow">DOWNLOAD MANAGER</p><h2>All downloads</h2></div>
@@ -2449,7 +2451,6 @@ function App() {
             </div>
           )}
         </section>
-      </section>
       </div>
 
       <footer className="app-footer">

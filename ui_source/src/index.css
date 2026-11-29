@@ -3022,9 +3022,11 @@ select {
   position: relative;
   z-index: 20;
   display: flex;
+  width: 100%;
   min-height: 0;
   flex: none;
   flex-direction: column;
+  align-items: stretch;
   gap: 0;
   padding: 0;
   border-bottom: 1px solid #283244;
@@ -3033,9 +3035,11 @@ select {
 
 .desktop-titlebar {
   display: flex;
+  width: 100%;
   height: 32px;
   flex: none;
   align-items: center;
+  justify-content: space-between;
   border-bottom: 1px solid #1c2635;
   color: #dce5ef;
 }
@@ -3120,9 +3124,11 @@ select {
 
 .desktop-menubar {
   display: flex;
+  width: 100%;
   height: 24px;
   flex: none;
   align-items: stretch;
+  justify-content: flex-start;
   padding: 0 5px;
   border-bottom: 1px solid #273244;
   background: #101723;
@@ -3197,9 +3203,11 @@ select {
 }
 
 .transfer-toolbar {
+  width: 100%;
   height: 43px;
   flex: none;
   gap: 0;
+  justify-content: center;
   overflow-x: auto;
   padding: 2px 5px;
   border-bottom: 1px solid #253044;
@@ -3242,6 +3250,8 @@ select {
   min-height: 0;
   flex: 1;
   grid-template-columns: 204px 5px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
   gap: 0;
   overflow: hidden;
 }
@@ -3412,8 +3422,10 @@ select {
 }
 
 .downloads-queue-panel {
+  display: flex;
   min-height: 0;
   flex: 1;
+  flex-direction: column;
 }
 
 .downloads-panel .speed-card,

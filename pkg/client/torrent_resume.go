@@ -256,16 +256,19 @@ func (m *TorrentManager) Discard(id string, deleteFiles ...bool) error {
 	if task.state != "paused" && task.state != "failed" {
 		return fmt.Errorf("torrent is %s and cannot be discarded", task.state)
 	}
+	var dataPath string
+	if len(deleteFiles) > 0 && deleteFiles[0] {
+		var err error
+		dataPath, err = torrentDataPath(task.outputDir, task.name)
+		if err != nil {
+			return fmt.Errorf("resolve torrent data for removal: %w", err)
+		}
+		if err := os.RemoveAll(dataPath); err != nil {
+			return fmt.Errorf("remove torrent data: %w", err)
+		}
+	}
 	if err := task.removeResumeState(); err != nil {
 		return fmt.Errorf("remove torrent resume data: %w", err)
-	}
-	if len(deleteFiles) > 0 && deleteFiles[0] {
-		dataPath, err := torrentDataPath(task.outputDir, task.name)
-		if err == nil {
-			if err := os.RemoveAll(dataPath); err != nil {
-				return fmt.Errorf("remove torrent data: %w", err)
-			}
-		}
 	}
 	task.state = "cancelled"
 	task.err = ""
