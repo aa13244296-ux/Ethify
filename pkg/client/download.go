@@ -569,6 +569,16 @@ func isSocketAccessDenied(err error) bool {
 	return strings.Contains(message, "access permissions") || strings.Contains(message, "wsaeacces")
 }
 
+func userFacingDownloadError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if isSocketAccessDenied(err) {
+		return "Blocked by Windows Firewall or security software. Use Options > Network / Diagnostics > Allow in Windows Firewall."
+	}
+	return err.Error()
+}
+
 func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 	address, err := netip.ParseAddr(network.Address)
 	if err != nil || !address.Is4() || address.IsUnspecified() {
@@ -1201,7 +1211,7 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	task.mu.Lock()
 	task.state = state
 	if err != nil {
-		task.err = err.Error()
+		task.err = userFacingDownloadError(err)
 	}
 	task.mu.Unlock()
 }
@@ -1338,7 +1348,7 @@ func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, net
 	failResume := func(err error) (DownloadSnapshot, error) {
 		task.mu.Lock()
 		task.state = "paused"
-		task.err = err.Error()
+		task.err = userFacingDownloadError(err)
 		task.mu.Unlock()
 		return DownloadSnapshot{}, err
 	}

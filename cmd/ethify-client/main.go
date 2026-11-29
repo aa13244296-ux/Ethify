@@ -22,6 +22,15 @@ var (
 )
 
 func main() {
+	if hasArgument(os.Args[1:], "--firewall-setup") {
+		if err := client.InstallWindowsFirewallRules(); err != nil {
+			showFirewallSetupError(err.Error())
+			log.Printf("Windows Firewall setup failed: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if nativeMessagingHostRequested(os.Args[1:]) {
 		if err := runNativeMessagingHost(); err != nil {
 			log.Printf("Native Messaging host failed: %v", err)
@@ -219,6 +228,15 @@ func main() {
 	log.Printf("  [Notice] Educational & network research use only.")
 	log.Printf("==================================================")
 
+}
+
+func hasArgument(args []string, target string) bool {
+	for _, arg := range args {
+		if arg == target {
+			return true
+		}
+	}
+	return false
 }
 
 func waitForExistingInstanceShutdown(address string) error {

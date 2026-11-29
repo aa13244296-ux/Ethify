@@ -88,6 +88,33 @@ func TestDialBoundWithAccessFallbackPreservesOtherErrors(t *testing.T) {
 	}
 }
 
+func TestUserFacingDownloadError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "Windows access denied",
+			err:  fmt.Errorf("dial tcp4 192.0.2.1:0->198.51.100.2:443: %w", syscall.Errno(10013)),
+			want: "Blocked by Windows Firewall or security software. Use Options > Network / Diagnostics > Allow in Windows Firewall.",
+		},
+		{
+			name: "socket permissions message",
+			err:  errors.New("dial tcp4: access permissions"),
+			want: "Blocked by Windows Firewall or security software. Use Options > Network / Diagnostics > Allow in Windows Firewall.",
+		},
+		{name: "unrelated error", err: errors.New("connection refused"), want: "connection refused"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := userFacingDownloadError(test.err); got != test.want {
+				t.Fatalf("userFacingDownloadError() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
 	payload := []byte("ethifi-range-fallback-payload")
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

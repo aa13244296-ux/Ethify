@@ -2945,6 +2945,18 @@ h2 {
   font-size: 10px;
 }
 
+.firewall-setup-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.firewall-setup-controls [role="status"] {
+  color: #9aa8b9;
+  font-size: 10px;
+}
+
 .local-proxy-card,
 .proxy-launch-card,
 .torrent-download-card,

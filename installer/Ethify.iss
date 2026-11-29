@@ -37,6 +37,8 @@ Name: "{group}\Ethify"; Filename: "{app}\Ethify.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\Ethify"; Filename: "{app}\Ethify.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ethify Firewall - Inbound"" dir=in action=allow program=""{app}\Ethify.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ethify Firewall - Outbound"" dir=out action=allow program=""{app}\Ethify.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
 Filename: "{app}\Ethify.exe"; Description: "Launch Ethify"; Flags: postinstall nowait skipifsilent
 
 [Registry]
@@ -47,3 +49,29 @@ Root: HKA; Subkey: "Software\Classes\.torrent"; ValueType: string; ValueName: ""
 Root: HKA; Subkey: "Software\Classes\Ethify.Torrent"; ValueType: string; ValueName: ""; ValueData: "Torrent file"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Ethify.Torrent\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Ethify.exe,0"
 Root: HKA; Subkey: "Software\Classes\Ethify.Torrent\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ethify.exe"" ""%1"""
+
+[Code]
+procedure RemoveFirewallRule(const Direction: String);
+var
+  ExitCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\netsh.exe'),
+    'advfirewall firewall delete rule name="Ethify Firewall - ' + Direction + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then begin
+    RemoveFirewallRule('Inbound');
+    RemoveFirewallRule('Outbound');
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then begin
+    RemoveFirewallRule('Inbound');
+    RemoveFirewallRule('Outbound');
+  end;
+end;

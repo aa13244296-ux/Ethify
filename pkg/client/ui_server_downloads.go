@@ -63,7 +63,7 @@ func (u *UIServer) handleDownloadProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	probe, err := u.downloads.Probe(r.Context(), request.URL, request.InterfaceIndices)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, http.StatusBadRequest, userFacingDownloadError(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -103,7 +103,7 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 			snapshot, err = u.downloads.StartWithHeaders(r.Context(), request.URL, request.InterfaceIndices, request.Headers)
 		}
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeJSONError(w, http.StatusBadRequest, userFacingDownloadError(err))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -160,7 +160,7 @@ func (u *UIServer) handleResumeDownload(w http.ResponseWriter, r *http.Request) 
 	}
 	snapshot, err := u.downloads.Resume(r.Context(), request.ID, request.InterfaceIndices)
 	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		writeJSONError(w, http.StatusConflict, userFacingDownloadError(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -188,7 +188,7 @@ func (u *UIServer) handleRefreshDownloadAddress(w http.ResponseWriter, r *http.R
 	}
 	snapshot, err := u.downloads.RefreshAddress(r.Context(), request.ID, request.URL, request.InterfaceIndices)
 	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		writeJSONError(w, http.StatusConflict, userFacingDownloadError(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

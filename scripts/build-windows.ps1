@@ -3,15 +3,34 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Version = "1.2.0"
 $OutputDir = Join-Path $RepoRoot "dist\Ethify-$Version-windows-x64"
+$StageDir = Join-Path $RepoRoot "dist\win-stage"
+$PortableStageDir = Join-Path $RepoRoot "dist\portable-stage"
+$InstallerOutputDir = Join-Path $RepoRoot "dist\installers"
 $OutputExe = Join-Path $OutputDir "Ethify.exe"
 $ResourceOutput = Join-Path $RepoRoot "cmd\ethify-client\resource.syso"
 $Icon = Join-Path $RepoRoot "assets\icon.ico"
 $Manifest = Join-Path $RepoRoot "assets\Ethifi.manifest"
 $WintunDll = Join-Path $RepoRoot "pkg\client\wintun_amd64.dll"
 $Rsrc = Join-Path $env:USERPROFILE "go\bin\rsrc.exe"
+$Iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+if (-not $Iscc) {
+    foreach ($candidate in @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    )) {
+        if (Test-Path $candidate) {
+            $Iscc = @{ Source = $candidate }
+            break
+        }
+    }
+}
 
 if (-not (Test-Path $Rsrc)) {
     throw "Windows resource compiler not found. Run: go install github.com/akavel/rsrc@v0.10.2"
+}
+if (-not $Iscc) {
+    throw "Inno Setup 6 compiler not found. Install Inno Setup 6 to build the Windows installer."
 }
 if (-not (Test-Path $Icon)) {
     throw "Application icon not found: $Icon"
@@ -43,13 +62,34 @@ try {
     }
     New-Item -ItemType Directory -Path $ExtensionOutput -Force | Out-Null
     Copy-Item (Join-Path $RepoRoot "browser-extension\*") $ExtensionOutput -Recurse -Force
+    if (Test-Path $PortableStageDir) {
+        Remove-Item $PortableStageDir -Recurse -Force
+    }
+    $PortableRoot = Join-Path $PortableStageDir (Split-Path $OutputDir -Leaf)
+    New-Item -ItemType Directory -Path $PortableRoot -Force | Out-Null
+    foreach ($name in @("Ethify.exe", "README.txt", "LICENSE", "icon.ico", "wintun.dll", "configs", "browser-extension")) {
+        Copy-Item (Join-Path $OutputDir $name) $PortableRoot -Recurse -Force
+    }
+
     $Zip = Join-Path $RepoRoot "dist\Ethify-$Version-windows-x64.zip"
     if (Test-Path $Zip) {
         Remove-Item $Zip -Force
     }
-    Compress-Archive -Path $OutputDir -DestinationPath $Zip -Force
+    Compress-Archive -Path $PortableRoot -DestinationPath $Zip -Force
     $Hash = (Get-FileHash $Zip -Algorithm SHA256).Hash
     Set-Content -Path "$Zip.sha256" -Value "$Hash  $(Split-Path -Leaf $Zip)" -Encoding ascii
+
+    if (Test-Path $StageDir) {
+        Remove-Item $StageDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+    Copy-Item (Join-Path $PortableRoot "*") $StageDir -Recurse -Force
+    New-Item -ItemType Directory -Path $InstallerOutputDir -Force | Out-Null
+    & $Iscc.Source "/DAppVersion=$Version" (Join-Path $RepoRoot "installer\Ethify.iss")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Inno Setup installer build failed."
+    }
+    $Installer = Join-Path $InstallerOutputDir "Ethify-$Version-windows-x64-setup.exe"
 }
 finally {
     Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
@@ -60,4 +100,5 @@ finally {
 
 Write-Host "Built: $OutputExe"
 Write-Host "Package: $Zip"
+Write-Host "Installer: $Installer"
 Write-Host "SHA256: $Hash"

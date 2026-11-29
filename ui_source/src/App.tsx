@@ -459,6 +459,8 @@ function App() {
   const [browserExtensionIDDraft, setBrowserExtensionIDDraft] = useState("");
   const [browserRegistrationBusy, setBrowserRegistrationBusy] = useState(false);
   const [browserRegistrationError, setBrowserRegistrationError] = useState("");
+  const [firewallSetupBusy, setFirewallSetupBusy] = useState(false);
+  const [firewallSetupStatus, setFirewallSetupStatus] = useState("");
   const browserExtensionDraftInitialized = useRef(false);
   const [tunnel, setTunnel] = useState<TunnelStatus>({
     state: "disconnected",
@@ -1170,6 +1172,20 @@ function App() {
     }
   }
 
+  async function allowInWindowsFirewall() {
+    if (firewallSetupBusy) return;
+    setFirewallSetupBusy(true);
+    setFirewallSetupStatus("");
+    try {
+      const result = await api<{ status: string }>("/api/firewall/setup", { method: "POST" });
+      setFirewallSetupStatus(result.status);
+    } catch (error) {
+      setFirewallSetupStatus(error instanceof Error ? error.message : "Could not request Windows Firewall setup.");
+    } finally {
+      setFirewallSetupBusy(false);
+    }
+  }
+
   async function saveAdapterRateCap(interfaceIndex: number) {
     const raw = rateCapDrafts[interfaceIndex];
     const limitMbps = Number(raw ?? (tunnel.localRouter.adapterRateCaps?.[interfaceIndex] ?? 0) / 125_000);
@@ -1429,6 +1445,16 @@ function App() {
           }
         }, 0);
         break;
+      case "network-diagnostics":
+        setActiveTab("system");
+        window.setTimeout(() => {
+          const section = document.querySelector<HTMLDetailsElement>("#network-diagnostics");
+          if (section) {
+            section.open = true;
+            section.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }, 0);
+        break;
       case "downloads":
         setActiveTab("downloads");
         break;
@@ -1608,7 +1634,7 @@ function App() {
             { label: "Tasks", items: [["Resume All", "resume-all"], ["Pause All", "pause-all"], ["Stop Selected", "stop-selected"], ["Remove Selected", "remove-selected"]] },
             { label: "Torrents", items: [["Add Torrent", "add-torrent"], ["Resume All", "resume-all"], ["Pause All", "pause-all"]] },
             { label: "View", items: [["All Transfers", "downloads"], ["System-wide Router", "system"], ["Torrents", "torrents"]] },
-            { label: "Options", items: [["Browser Integration", "browser-integration"], ["Speed Limiter", "settings"], ["Settings", "settings"]] },
+            { label: "Options", items: [["Network / Diagnostics", "network-diagnostics"], ["Browser Integration", "browser-integration"], ["Speed Limiter", "settings"], ["Settings", "settings"]] },
             { label: "Help", items: [["About Ethify", "about"]] },
           ].map((menu) => (
             <div className="desktop-menu" key={menu.label}>
@@ -2150,6 +2176,31 @@ function App() {
           </p>
         )}
       </section>
+
+      <details className="advanced-tools" id="network-diagnostics">
+        <summary>Network / Diagnostics <span>Connectivity and firewall assistance</span></summary>
+        <div className="advanced-tools-body">
+          <section aria-label="Windows Firewall assistance" className="browser-integration-card">
+            <div className="browser-integration-heading">
+              <div>
+                <h2>Windows Firewall</h2>
+                <p>Adds inbound and outbound allow rules scoped to this Ethify executable. Administrator approval may be requested.</p>
+              </div>
+            </div>
+            <div className="firewall-setup-controls">
+              <button
+                className="primary-button"
+                disabled={tunnel.localRouter.platform !== "windows" || firewallSetupBusy}
+                onClick={() => void allowInWindowsFirewall()}
+                type="button"
+              >
+                {firewallSetupBusy ? "Requesting..." : "Allow in Windows Firewall"}
+              </button>
+              {firewallSetupStatus && <span aria-live="polite" role="status">{firewallSetupStatus}</span>}
+            </div>
+          </section>
+        </div>
+      </details>
 
       <details className="advanced-tools" id="browser-integration">
         <summary>Browser Integration <span>Brave, Chrome, and Edge download capture</span></summary>

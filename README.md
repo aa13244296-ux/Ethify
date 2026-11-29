@@ -16,8 +16,10 @@ To build the packaged app from source:
 
 ```powershell
 .\scripts\build-windows.ps1
-.\dist\Ethify-1.1.1-windows-x64\Ethify.exe
+.\dist\Ethify-1.2.0-windows-x64\Ethify.exe
 ```
+
+The setup installer automatically adds inbound and outbound Windows Defender Firewall rules for Ethify and removes them on uninstall. Portable ZIP users can add the same rules in **Options → Network / Diagnostics → Allow in Windows Firewall** and approve the UAC prompt.
 
 For UI development, start Ethify and then run `npm ci` and `npm run dev` from `ui_source`; Vite serves at `http://localhost:5173`.
 
