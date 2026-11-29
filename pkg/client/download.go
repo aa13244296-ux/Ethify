@@ -27,6 +27,7 @@ import (
 
 const (
 	downloadWorkersPerNetwork = 4
+	downloadRangeRetries      = 2
 	maxDownloadChunkSize      = 8 << 20
 )
 
@@ -608,12 +609,11 @@ func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 				},
 			)
 		},
-		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   downloadWorkersPerNetwork,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 15 * time.Second,
+		ResponseHeaderTimeout: 45 * time.Second,
 	}
 	return &http.Client{Transport: transport}, nil
 }
@@ -1046,17 +1046,30 @@ type downloadRangeRoute struct {
 
 func (task *downloadTask) fetchRangeWithFallback(routes []downloadRangeRoute, primaryIndex int, target *url.URL, start, end int64) error {
 	var errs []error
+	ctx := task.rangeCtx
+	if ctx == nil {
+		ctx = task.ctx
+	}
 	for offset := 0; offset < len(routes); offset++ {
 		index := (primaryIndex + offset) % len(routes)
 		route := routes[index]
-		if err := task.fetchRange(route.client, target, route.meter, start, end); err == nil {
-			return nil
-		} else {
-			errs = append(errs, fmt.Errorf("%s: %w", route.meter.network.Name, err))
-		}
-		ctx := task.rangeCtx
-		if ctx == nil {
-			ctx = task.ctx
+		for attempt := 0; attempt <= downloadRangeRetries; attempt++ {
+			err := task.fetchRange(route.client, target, route.meter, start, end)
+			if err == nil {
+				return nil
+			}
+			errs = append(errs, fmt.Errorf("%s (attempt %d): %w", route.meter.network.Name, attempt+1, err))
+			if errors.Is(err, errDownloadRangeUnsupported) || !isRetryableDownloadRangeError(err) ||
+				attempt == downloadRangeRetries {
+				break
+			}
+			timer := time.NewTimer(time.Duration(attempt+1) * 200 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1073,6 +1086,20 @@ func (task *downloadTask) fetchRangeWithFallback(routes []downloadRangeRoute, pr
 		}
 	}
 	return fmt.Errorf("all selected adapters failed this range: %w", errors.Join(errs...))
+}
+
+func isRetryableDownloadRangeError(err error) bool {
+	if err == nil || errors.Is(err, errDownloadRangeUnsupported) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) && networkErr.Timeout() {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "timeout")
 }
 
 type downloadChunkWriter struct {

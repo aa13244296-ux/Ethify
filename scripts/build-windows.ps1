@@ -7,6 +7,7 @@ $StageDir = Join-Path $RepoRoot "dist\win-stage"
 $PortableStageDir = Join-Path $RepoRoot "dist\portable-stage"
 $InstallerOutputDir = Join-Path $RepoRoot "dist\installers"
 $OutputExe = Join-Path $OutputDir "Ethify.exe"
+$OutputNativeHostExe = Join-Path $OutputDir "EthifyNativeHost.exe"
 $ResourceOutput = Join-Path $RepoRoot "cmd\ethify-client\resource.syso"
 $Icon = Join-Path $RepoRoot "assets\icon.ico"
 $Manifest = Join-Path $RepoRoot "assets\Ethifi.manifest"
@@ -50,6 +51,10 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Ethify build failed."
     }
+    go build -tags production -trimpath "-ldflags=-s -w -X main.version=$Version" -o $OutputNativeHostExe ./cmd/ethify-client
+    if ($LASTEXITCODE -ne 0) {
+        throw "Ethify Native Messaging host build failed."
+    }
 
     Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $OutputDir "README.txt") -Force
     Copy-Item (Join-Path $RepoRoot "LICENSE") $OutputDir -Force
@@ -67,7 +72,7 @@ try {
     }
     $PortableRoot = Join-Path $PortableStageDir (Split-Path $OutputDir -Leaf)
     New-Item -ItemType Directory -Path $PortableRoot -Force | Out-Null
-    foreach ($name in @("Ethify.exe", "README.txt", "LICENSE", "icon.ico", "wintun.dll", "configs", "browser-extension")) {
+    foreach ($name in @("Ethify.exe", "EthifyNativeHost.exe", "README.txt", "LICENSE", "icon.ico", "wintun.dll", "configs", "browser-extension")) {
         Copy-Item (Join-Path $OutputDir $name) $PortableRoot -Recurse -Force
     }
 

@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	nativeHostMaxMessageSize = 1 << 20
-	ethifyDashboardURL       = "http://127.0.0.1:18889"
+	ethifyDashboardPortFirst = 18889
+	ethifyDashboardPortLast  = 18899
 )
 
 func nativeMessagingHostRequested(args []string) bool {
@@ -34,6 +37,7 @@ type nativeHostRequest struct {
 type nativeHostResponse struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	URL   string `json:"url,omitempty"`
 }
 
 func runNativeMessagingHost() error {
@@ -62,13 +66,14 @@ func runNativeMessagingHost() error {
 			}
 			continue
 		}
-		if err := ensureEthifyService(); err != nil {
+		serviceURL, err := ensureEthifyService()
+		if err != nil {
 			if writeErr := writeNativeHostResponse(nativeHostResponse{Error: err.Error()}); writeErr != nil {
 				return writeErr
 			}
 			continue
 		}
-		if err := writeNativeHostResponse(nativeHostResponse{OK: true}); err != nil {
+		if err := writeNativeHostResponse(nativeHostResponse{OK: true, URL: serviceURL}); err != nil {
 			return err
 		}
 	}
@@ -91,38 +96,68 @@ func writeNativeHostResponse(response nativeHostResponse) error {
 	return nil
 }
 
-func ensureEthifyService() error {
-	client := &http.Client{Timeout: 500 * time.Millisecond}
-	if ethifyServiceReady(client) {
-		return nil
+func ensureEthifyService() (string, error) {
+	client := &http.Client{Timeout: 250 * time.Millisecond}
+	if serviceURL := findEthifyService(client); serviceURL != "" {
+		return serviceURL, nil
+	}
+	address, err := availableEthifyAddress()
+	if err != nil {
+		return "", err
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate Ethify executable: %w", err)
+		return "", fmt.Errorf("locate Ethify executable: %w", err)
 	}
-	command := exec.Command(executable, "--daemon", "--no-browser")
+	command := exec.Command(executable, "--daemon", "--no-browser", "--http", address)
 	command.Stdin = nil
 	command.Stdout = nil
 	command.Stderr = nil
 	if err := command.Start(); err != nil {
-		return fmt.Errorf("start Ethify: %w", err)
+		return "", fmt.Errorf("start Ethify: %w", err)
 	}
 	if err := command.Process.Release(); err != nil {
-		return fmt.Errorf("release Ethify process: %w", err)
+		return "", fmt.Errorf("release Ethify process: %w", err)
 	}
 
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
-		if ethifyServiceReady(client) {
-			return nil
+		if ethifyServiceReady(client, ethifyDashboardURL(address)) {
+			return ethifyDashboardURL(address), nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return errors.New("ethify did not start its local service")
+	return "", errors.New("ethify did not start its local service")
 }
 
-func ethifyServiceReady(client *http.Client) bool {
-	response, err := client.Get(ethifyDashboardURL + "/api/status")
+func findEthifyService(client *http.Client) string {
+	for port := ethifyDashboardPortFirst; port <= ethifyDashboardPortLast; port++ {
+		serviceURL := ethifyDashboardURL(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if ethifyServiceReady(client, serviceURL) {
+			return serviceURL
+		}
+	}
+	return ""
+}
+
+func ethifyDashboardURL(address string) string {
+	return "http://" + address
+}
+
+func availableEthifyAddress() (string, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("find a local Ethify port: %w", err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		return "", fmt.Errorf("release local Ethify port: %w", err)
+	}
+	return address, nil
+}
+
+func ethifyServiceReady(client *http.Client, serviceURL string) bool {
+	response, err := client.Get(serviceURL + "/api/browser-integration")
 	if err != nil {
 		return false
 	}

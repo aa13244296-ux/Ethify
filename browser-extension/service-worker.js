@@ -1,7 +1,12 @@
-const ETHIFI_URL = "http://127.0.0.1:18889";
+const DEFAULT_ETHIFI_URL = "http://127.0.0.1:18889";
 const DEFAULT_EXTENSIONS = ["7z", "avi", "csv", "doc", "docx", "dmg", "exe", "flac", "gz", "m4a", "mkv", "mov", "mp3", "mp4", "msi", "pdf", "ppt", "pptx", "rar", "tar", "torrent", "wav", "webm", "xls", "xlsx", "zip"];
 const altPressedTabs = new Set();
 const capturingDownloads = new Set();
+
+async function getEthifyURL() {
+  const settings = await chrome.storage.local.get({ ethifyURL: DEFAULT_ETHIFI_URL });
+  return settings.ethifyURL || DEFAULT_ETHIFI_URL;
+}
 
 async function setResult(message, failed = false) {
   await chrome.storage.local.set({ lastResult: message });
@@ -25,37 +30,45 @@ async function captureEnabledFor(value) {
     .split(/[,\s]+/)
     .map((extension) => extension.replace(/^\./, "").toLowerCase())
     .filter(Boolean);
-  return allowed.includes(extensionOf(value));
+  const extension = extensionOf(value);
+  return !extension || allowed.includes(extension);
 }
 
 async function ensureEthify() {
+  let ethifyURL = await getEthifyURL();
   try {
-    const response = await fetch(`${ETHIFI_URL}/api/download-networks`);
-    if (response.ok) return;
+    const response = await fetch(`${ethifyURL}/api/browser-integration`);
+    if (response.ok) return ethifyURL;
   } catch {
-    // The native host is the only supported way for the extension to start Ethify.
+    // The native host can locate or start a compatible Ethify instance.
   }
 
   let hostResult;
   try {
     hostResult = await chrome.runtime.sendNativeMessage("com.ethify.native_host", {
       action: "ensure-running",
+      extensionId: chrome.runtime.id,
     });
-  } catch {
-    throw new Error("Ethify is not running and its Native Messaging host is unavailable");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Ethify Native Messaging host unavailable: ${detail}`);
   }
   if (!hostResult?.ok) {
     throw new Error(hostResult?.error || "Could not start Ethify");
   }
+  if (typeof hostResult.url === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(hostResult.url)) {
+    ethifyURL = hostResult.url;
+    await chrome.storage.local.set({ ethifyURL });
+  }
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      const response = await fetch(`${ETHIFI_URL}/api/download-networks`);
-      if (response.ok) return;
+      const response = await fetch(`${ethifyURL}/api/browser-integration`);
+      if (response.ok) return ethifyURL;
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
   }
-  throw new Error("Ethify did not become ready");
+  throw new Error("Ethify did not become ready; open Network / Diagnostics and register this extension ID");
 }
 
 async function browserHeaders(url, referer = "") {
@@ -85,8 +98,8 @@ async function captureDownload(item) {
 async function forwardToEthify(url, referer = "", browserItem) {
   let acceptedDownloadID = "";
   try {
-    await ensureEthify();
-    const networksResponse = await fetch(`${ETHIFI_URL}/api/download-networks`);
+    const ethifyURL = await ensureEthify();
+    const networksResponse = await fetch(`${ethifyURL}/api/download-networks`);
     if (!networksResponse.ok) throw new Error("Ethify could not read active adapters");
     const networks = await networksResponse.json();
     const interfaceIndices = networks.map((network) => network.interfaceIndex);
@@ -95,7 +108,7 @@ async function forwardToEthify(url, referer = "", browserItem) {
     const isTorrent = /\.torrent(?:$|[?#])/i.test(url) ||
       /\.torrent$/i.test(browserItem?.filename || "");
     const headers = isTorrent ? undefined : await browserHeaders(url, referer);
-    const response = await fetch(`${ETHIFI_URL}/api/${isTorrent ? "torrents" : "downloads"}`, {
+    const response = await fetch(`${ethifyURL}/api/${isTorrent ? "torrents" : "downloads"}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify(isTorrent
@@ -112,20 +125,21 @@ async function forwardToEthify(url, referer = "", browserItem) {
         try {
           await chrome.downloads.cancel(browserItem.id);
         } catch (error) {
-          if (acceptedDownloadID && !isTorrent) await cancelEthifyDownload(acceptedDownloadID);
+          if (acceptedDownloadID && !isTorrent) await cancelEthifyDownload(acceptedDownloadID, ethifyURL);
           throw error;
         }
       }
     }
     await setResult(`Captured ${result.name || (isTorrent ? "torrent" : "browser download")} in Ethify`);
+    await reportConnection(ethifyURL);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not capture browser download";
     await setResult(`${message}; browser download continues`, true);
   }
 }
 
-async function cancelEthifyDownload(id) {
-  const response = await fetch(`${ETHIFI_URL}/api/downloads/cancel`, {
+async function cancelEthifyDownload(id, ethifyURL) {
+  const response = await fetch(`${ethifyURL}/api/downloads/cancel`, {
     method: "POST",
     headers: { "Content-Type": "text/plain" },
     body: JSON.stringify({ id }),
@@ -134,13 +148,13 @@ async function cancelEthifyDownload(id) {
     throw new Error("Could not stop the temporary Ethify download");
   }
   for (let attempt = 0; attempt < 20; attempt++) {
-    const downloadsResponse = await fetch(`${ETHIFI_URL}/api/downloads`);
+    const downloadsResponse = await fetch(`${ethifyURL}/api/downloads`);
     if (!downloadsResponse.ok) throw new Error("Could not read Ethify download status");
     const downloads = await downloadsResponse.json();
     const task = downloads.find((download) => download.id === id);
     if (!task || task.state === "completed" || task.state === "cancelled") return;
     if (task.state === "paused" || task.state === "failed") {
-      const discardResponse = await fetch(`${ETHIFI_URL}/api/downloads/discard`, {
+      const discardResponse = await fetch(`${ethifyURL}/api/downloads/discard`, {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
         body: JSON.stringify({ id }),
@@ -153,15 +167,19 @@ async function cancelEthifyDownload(id) {
   throw new Error("Ethify did not stop the temporary download");
 }
 
-async function reportConnection() {
+async function reportConnection(ethifyURL) {
   try {
-    await fetch(`${ETHIFI_URL}/api/browser-integration/heartbeat`, {
+    const baseURL = ethifyURL || await ensureEthify();
+    const response = await fetch(`${baseURL}/api/browser-integration/heartbeat`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({ extensionId: chrome.runtime.id }),
     });
-  } catch {
-    // The app may be closed; the next heartbeat updates its status when available.
+    if (!response.ok) throw new Error(`Ethify rejected the extension heartbeat (${response.status})`);
+    await setResult(`Connected to Ethify at ${new URL(baseURL).host}`);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    await setResult(detail, true);
   }
 }
 

@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,9 +54,25 @@ func TestBuildBrowserNativeHostManifestRejectsInvalidExtensionID(t *testing.T) {
 	}
 }
 
+func TestBrowserNativeHostExecutablePathUsesPackagedConsoleHost(t *testing.T) {
+	dir := t.TempDir()
+	app := filepath.Join(dir, "Ethify.exe")
+	host := filepath.Join(dir, browserNativeHostExecutableName)
+	if got := browserNativeHostExecutablePath(app); got != app {
+		t.Fatalf("host executable without helper = %q, want fallback %q", got, app)
+	}
+	if err := os.WriteFile(host, []byte("native host"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := browserNativeHostExecutablePath(app); got != host {
+		t.Fatalf("host executable = %q, want packaged helper %q", got, host)
+	}
+}
+
 func TestBrowserNativeMessagingRegistryCoversChromiumBrowsers(t *testing.T) {
 	for _, browser := range []string{
 		`Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\`,
+		`Software\BraveSoftware\Brave-Browser-Nightly\NativeMessagingHosts\`,
 		`Software\Google\Chrome\NativeMessagingHosts\`,
 		`Software\Microsoft\Edge\NativeMessagingHosts\`,
 	} {

@@ -25,7 +25,8 @@ func registerBrowserNativeHost(extensionID string) error {
 	if err != nil {
 		return fmt.Errorf("locate Ethify executable: %w", err)
 	}
-	manifest, err := buildBrowserNativeHostManifest(executable, extensionID)
+	hostExecutable := browserNativeHostExecutablePath(executable)
+	manifest, err := buildBrowserNativeHostManifest(hostExecutable, extensionID)
 	if err != nil {
 		return err
 	}

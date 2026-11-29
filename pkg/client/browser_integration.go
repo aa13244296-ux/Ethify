@@ -13,9 +13,11 @@ import (
 )
 
 const browserNativeHostName = "com.ethify.native_host"
+const browserNativeHostExecutableName = "EthifyNativeHost.exe"
 
 var browserNativeMessagingRegistryPaths = []string{
 	`Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\` + browserNativeHostName,
+	`Software\BraveSoftware\Brave-Browser-Nightly\NativeMessagingHosts\` + browserNativeHostName,
 	`Software\Google\Chrome\NativeMessagingHosts\` + browserNativeHostName,
 	`Software\Microsoft\Edge\NativeMessagingHosts\` + browserNativeHostName,
 }
@@ -67,6 +69,15 @@ func browserNativeHostManifestPath() (string, error) {
 		}
 	}
 	return filepath.Join(configDir, "Ethify", "Native Messaging", browserNativeHostName+".json"), nil
+}
+
+func browserNativeHostExecutablePath(executable string) string {
+	hostExecutable := filepath.Join(filepath.Dir(executable), browserNativeHostExecutableName)
+	info, err := os.Stat(hostExecutable)
+	if err == nil && !info.IsDir() {
+		return hostExecutable
+	}
+	return executable
 }
 
 func buildBrowserNativeHostManifest(executable, extensionID string) ([]byte, error) {

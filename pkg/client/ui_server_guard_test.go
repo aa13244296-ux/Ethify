@@ -35,6 +35,7 @@ func TestLocalRequestGuard(t *testing.T) {
 		{name: "extension cannot resume arbitrary torrent tasks", method: http.MethodPost, origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", path: "/api/torrents/resume", wantStatus: http.StatusForbidden},
 		{name: "extension can read adapter list", method: http.MethodGet, origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", path: "/api/download-networks", wantCORS: true, wantStatus: http.StatusNoContent},
 		{name: "extension can read download status", method: http.MethodGet, origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", path: "/api/downloads", wantCORS: true, wantStatus: http.StatusNoContent},
+		{name: "extension can check integration status", method: http.MethodGet, origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", path: "/api/browser-integration", wantCORS: true, wantStatus: http.StatusNoContent},
 		{name: "extension cannot change another endpoint", method: http.MethodPost, origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop", path: "/api/system-proxy", wantStatus: http.StatusForbidden},
 		{name: "invalid extension ID is rejected", method: http.MethodPost, origin: "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", path: "/api/downloads", wantStatus: http.StatusForbidden},
 		{name: "read-only request is not blocked", method: http.MethodGet, origin: "https://evil.example", wantStatus: http.StatusNoContent},

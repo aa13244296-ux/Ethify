@@ -181,6 +181,69 @@ func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
 	}
 }
 
+func TestDownloadRangeRetriesTransientConnectionFailure(t *testing.T) {
+	payload := []byte("ethifi-range-retry-payload")
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			connection, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack first range request: %v", err)
+				return
+			}
+			_ = connection.Close()
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "ethifi-retry-*.part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close test file: %v", err)
+		}
+	})
+	if err := file.Truncate(int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	task := &downloadTask{
+		ctx:       context.Background(),
+		size:      int64(len(payload)),
+		file:      file,
+		completed: []bool{false},
+	}
+	routes := []downloadRangeRoute{{
+		client: server.Client(),
+		meter: &downloadNetworkMeter{
+			network: DownloadNetwork{InterfaceIndex: 6, Name: "Wi-Fi"},
+		},
+	}}
+
+	if err := task.fetchRangeWithFallback(routes, 0, target, 0, int64(len(payload)-1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("range requests = %d, want one retry after transient failure", got)
+	}
+	buffer := make([]byte, len(payload))
+	if _, err := file.ReadAt(buffer, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buffer, payload) {
+		t.Fatalf("retried payload = %q, want %q", buffer, payload)
+	}
+}
+
 func TestDownloadManagerAcceptsSingleAdapterForManagedDownloads(t *testing.T) {
 	payload := []byte("single-adapter-download")
 	loopbackIndex := testLoopbackInterfaceIndex(t)
