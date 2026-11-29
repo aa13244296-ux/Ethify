@@ -303,6 +303,11 @@ function speed(bytesPerSecond: number) {
   return `${(bytesPerSecond / 1024).toFixed(1)} KB/s`;
 }
 
+function meterSpeed(bytesPerSecond: number) {
+  if (bytesPerSecond < 1024) return `${Math.round(bytesPerSecond)} B/s`;
+  return speed(bytesPerSecond);
+}
+
 function dashboardSpeed(bytesPerSecond: number) {
   return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
 }
@@ -500,6 +505,16 @@ function App() {
   );
   const systemDownloadSpeed = systemTraffic.adapters.reduce((total, adapter) => total + adapter.downRateBps, 0);
   const systemUploadSpeed = systemTraffic.adapters.reduce((total, adapter) => total + adapter.upRateBps, 0);
+  const ethifyDownloadSpeed =
+    downloadTasks.reduce((total, task) =>
+      total + (["downloading", "cancelling", "resuming"].includes(task.state) ? task.speedBps : 0), 0,
+    ) +
+    torrentTasks.reduce((total, task) =>
+      total + (["metadata", "downloading", "cancelling", "resuming", "seeding"].includes(task.state) ? task.speedBps : 0), 0,
+    );
+  const ethifyUploadSpeed = torrentTasks.reduce((total, task) =>
+    total + (["metadata", "downloading", "cancelling", "resuming", "seeding"].includes(task.state) ? task.uploadSpeedBps : 0), 0,
+  );
   const torrentDownloadSpeed = torrentTasks.reduce((total, task) => total + task.speedBps, 0);
   const torrentUploadSpeed = torrentTasks.reduce((total, task) => total + task.uploadSpeedBps, 0);
   const activeTorrentCount = torrentTasks.filter((task) =>
@@ -1851,11 +1866,11 @@ function App() {
             <div className="router-chart-heading">
               <div>
                 <h2>Total Internet Traffic</h2>
-                <span>All apps · download speed across connected adapters</span>
+                <span>All apps · system-wide rates across connected adapters</span>
               </div>
-              <div className="router-speed-total">
-                <strong>{dashboardSpeed(systemDownloadSpeed)}</strong>
-                <span>{(systemDownloadSpeed * 8 / 1_000_000).toFixed(1)} Mbps</span>
+              <div aria-label="System-wide total network speed" className="router-speed-total">
+                <strong>System Total</strong>
+                <span>↓ {meterSpeed(systemDownloadSpeed)} | ↑ {meterSpeed(systemUploadSpeed)}</span>
               </div>
             </div>
             <div className="router-chart">
@@ -2620,8 +2635,7 @@ function App() {
         <span>{activeDownloadCount + activeTorrentCount} active transfers</span>
         <span>DHT {desktopStatus.dhtNodes > 0 ? `${desktopStatus.dhtNodes} nodes` : "waiting"}</span>
         <span>Limits per adapter</span>
-        <span>↓ {speed(systemDownloadSpeed)}</span>
-        <span>↑ {speed(systemUploadSpeed)}</span>
+        <span>Ethify: ↓ {meterSpeed(ethifyDownloadSpeed)} | ↑ {meterSpeed(ethifyUploadSpeed)}</span>
         <span className="status-disk">Free {fileSize(desktopStatus.freeBytes)}</span>
       </footer>
     </main>

@@ -26,6 +26,7 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 - Multi-WAN Router view hides the transfer inspector and gives the router dashboard the full content height.
 - The title bar has Ethify icon/title/Router status at the left and native controls at the right.
 - The title bar and menu span the window width; the menu stays left-aligned and the action toolbar is centered.
+- The persistent status bar reports Ethify-only active HTTP/torrent download and upload rates; the Router summary separately shows system-wide rates.
 - Separated the All Transfers table from the hidden legacy download overview so the table fills the workspace.
 - The sidebar separates collapsible **Direct Downloads** and **Torrents** sections, nests collapsible **Categories** under Direct Downloads, and pins **Network** above the status bar.
 - Sidebar rows are 28px, single-line, ellipsized, and now have a keyboard/pointer-draggable splitter with a 160-320px range.
@@ -55,7 +56,7 @@ The Master Router, elevation, Wintun packaging, native desktop UI, and local Win
 - macOS arm64 headless cross-build (`CGO_ENABLED=0`): passed.
 - Local portable package rebuilt: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64`.
 - Portable ZIP: `D:\Ethifi\dist\Ethify-1.2.0-windows-x64.zip`.
-- Portable ZIP SHA-256: `777029ED1090BED3517ED96A314FD6848C19B722DA6DA32CB9122EF35A6359FA`.
+- Portable ZIP SHA-256: `C6A16F74D828C6FF652C824E862A146779F75496AEEE795619894A4BCFB38B59`.
 - Verified package contains `Ethify.exe` and `wintun.dll` beside it.
 - Launch verification passed: local API responded at `127.0.0.1:18889`, status was `disconnected`, Router was available, elevation was false for the normal process, and no transfers were active.
 - Taskbar shortcut updated to the rebuilt `D:\Ethifi\dist\Ethify-1.2.0-windows-x64\Ethify.exe`.
