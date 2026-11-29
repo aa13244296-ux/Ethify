@@ -5,9 +5,9 @@ go 1.26.3
 require golang.org/x/crypto v0.59.0
 
 require (
-	github.com/anacrolix/dht/v2 v2.23.1-0.20260525063928-ec3a9bd99456
+	github.com/anacrolix/dht/v2 v2.24.0
 	github.com/anacrolix/torrent v1.63.0
-	github.com/gen2brain/beeep v0.10.0
+	github.com/gen2brain/beeep v0.12.0
 	github.com/getlantern/systray v1.2.2
 	github.com/wailsapp/wails/v2 v2.17.1
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
@@ -44,6 +44,7 @@ require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/dustin/go-humanize v1.0.0 // indirect
+	github.com/ebitengine/purego v0.10.2 // indirect
 	github.com/edsrzf/mmap-go v1.1.0 // indirect
 	github.com/esiqveland/notify v0.13.3 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
