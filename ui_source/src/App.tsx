@@ -1666,22 +1666,6 @@ function App() {
             </div>
           ))}
         </nav>
-        <div className="transfer-toolbar" role="toolbar" aria-label="Transfer quick actions">
-          <button className="toolbar-button" onClick={openAddURLDialog} type="button"><Icon name="plus" size={18} /><span>Add URL</span></button>
-          <button className="toolbar-button" onClick={openAddTorrentDialog} type="button"><Icon name="torrent" size={18} /><span>Add Torrent</span></button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
-          <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
-          <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => {
-            setDeleteTransferFiles(false);
-            if (activeTab === "torrents" && selectedTorrent) setRemoveTarget({ kind: "torrents", id: selectedTorrent.id });
-            if (activeTab === "downloads" && selectedDownload) setRemoveTarget({ kind: "downloads", id: selectedDownload.id });
-          }} type="button"><Icon name="remove" size={18} /><span>Remove</span></button>
-          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="up" size={18} /><span>Up</span></button>
-          <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="down" size={18} /><span>Down</span></button>
-          <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button"><Icon name="gauge" size={18} /><span>Speed Limiter</span></button>
-          <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button"><Icon name="settings" size={18} /><span>Options</span></button>
-        </div>
       </header>
 
       {addDialog && (
@@ -1986,6 +1970,31 @@ function App() {
           tabIndex={0}
         />
         <div className="dashboard-content">
+          {activeTab !== "system" && (
+            <div
+              className="transfer-toolbar"
+              role="toolbar"
+              aria-label={activeTab === "torrents" ? "Torrent quick actions" : "Download quick actions"}
+            >
+              {activeTab === "torrents" ? (
+                <button className="toolbar-button" onClick={openAddTorrentDialog} type="button"><Icon name="torrent" size={18} /><span>Add Torrent</span></button>
+              ) : (
+                <button className="toolbar-button" onClick={openAddURLDialog} type="button"><Icon name="plus" size={18} /><span>Add URL</span></button>
+              )}
+              <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
+              <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
+              <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
+              <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => {
+                setDeleteTransferFiles(false);
+                if (activeTab === "torrents" && selectedTorrent) setRemoveTarget({ kind: "torrents", id: selectedTorrent.id });
+                if (activeTab === "downloads" && selectedDownload) setRemoveTarget({ kind: "downloads", id: selectedDownload.id });
+              }} type="button"><Icon name="remove" size={18} /><span>Remove</span></button>
+              <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="up" size={18} /><span>Up</span></button>
+              <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="down" size={18} /><span>Down</span></button>
+              <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button"><Icon name="gauge" size={18} /><span>Speed Limiter</span></button>
+              <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button"><Icon name="settings" size={18} /><span>Options</span></button>
+            </div>
+          )}
       <div className="system-panel">
       <section className="page-heading" id="system-wide-heading">
         <div>
