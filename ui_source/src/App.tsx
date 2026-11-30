@@ -494,6 +494,8 @@ function App() {
   });
   const [trafficHistory, setTrafficHistory] = useState<TrafficSample[]>([]);
   const [addDialog, setAddDialog] = useState<"url" | "torrent">();
+  const [addDialogError, setAddDialogError] = useState("");
+  const [addTransferBusy, setAddTransferBusy] = useState(false);
   const [url, setUrl] = useState("");
   const [downloadDialog, setDownloadDialog] = useState<{ url: string; name: string; size: number; supportsRange: boolean }>();
   const [refreshAddressDialog, setRefreshAddressDialog] = useState<{ id: string; name: string; url: string }>();
@@ -810,13 +812,15 @@ function App() {
     event.preventDefault();
     const trimmed = url.trim();
     if (!trimmed) {
-      setNotice("Paste a direct HTTP(S) download link.");
+      setAddDialogError("Paste a direct HTTP(S) download link.");
       return;
     }
     if (selectedNetworks.length < 1) {
-      setNotice("Select at least one active network to download.");
+      setAddDialogError("Select at least one active network to download.");
       return;
     }
+    setAddTransferBusy(true);
+    setAddDialogError("");
     try {
       const probe = await api<{ size: number; filename: string; supportsRange: boolean }>("/api/downloads/probe", {
         method: "POST",
@@ -836,7 +840,9 @@ function App() {
       setNotice("");
       return;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not inspect the download.");
+      setAddDialogError(error instanceof Error ? error.message : "Could not inspect the download.");
+    } finally {
+      setAddTransferBusy(false);
     }
   }
 
@@ -925,13 +931,15 @@ function App() {
 
   async function addTorrentSource(source: string) {
     if (!source) {
-      setNotice("Choose a .torrent file or enter a magnet link or direct HTTP(S) .torrent URL.");
+      setAddDialogError("Choose a .torrent file or enter a magnet link or direct HTTP(S) .torrent URL.");
       return;
     }
     if (selectedNetworks.length < 1) {
-      setNotice("Select at least one active adapter for a torrent download.");
+      setAddDialogError("Select at least one active adapter for a torrent download.");
       return;
     }
+    setAddTransferBusy(true);
+    setAddDialogError("");
     try {
       const created = await api<TorrentDownload>("/api/torrents", {
         method: "POST",
@@ -948,7 +956,9 @@ function App() {
         ? `Added ${created.name || "torrent"} across ${created.networks.join(" and ")}.`
         : `Added ${created.name || "torrent"} using ${created.networks[0]}.`);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not start the torrent download.");
+      setAddDialogError(error instanceof Error ? error.message : "Could not start the torrent download.");
+    } finally {
+      setAddTransferBusy(false);
     }
   }
 
@@ -961,6 +971,7 @@ function App() {
     setActiveTab("downloads");
     setActiveCategory("All Downloads");
     setUrl("");
+    setAddDialogError("");
     setNotice("");
     setAddDialog("url");
   }
@@ -969,6 +980,7 @@ function App() {
     setActiveTab("torrents");
     setActiveTorrentCategory("All Torrents");
     setTorrentSource("");
+    setAddDialogError("");
     setNotice("");
     setAddDialog("torrent");
   }
@@ -983,7 +995,7 @@ function App() {
         : `file://${encodeURI(normalized)}`;
       await addTorrentSource(fileURL);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not open a torrent file.");
+      setAddDialogError(error instanceof Error ? error.message : "Could not open a torrent file.");
     }
   }
 
@@ -1693,17 +1705,22 @@ function App() {
                 <input
                   aria-label="Download URL"
                   autoFocus
-                  onChange={(event) => setUrl(event.target.value)}
+                  onChange={(event) => {
+                    setUrl(event.target.value);
+                    setAddDialogError("");
+                  }}
                   placeholder="https://example.com/file.zip"
                   required
                   type="url"
                   value={url}
                 />
               </label>
-              {notice && <p className="notice" role="status">{notice}</p>}
+              {addDialogError && <p className="transfer-form-error" role="alert">{addDialogError}</p>}
               <div className="download-confirm-actions">
                 <button className="quiet-button" onClick={() => setAddDialog(undefined)} type="button">Cancel</button>
-                <button className="primary-button" disabled={selectedNetworks.length < 1} type="submit">Continue</button>
+                <button className="primary-button" disabled={selectedNetworks.length < 1 || addTransferBusy} type="submit">
+                  {addTransferBusy ? "Checking..." : "Continue"}
+                </button>
               </div>
             </form>
           ) : (
@@ -1724,17 +1741,24 @@ function App() {
                   aria-label="Magnet link or torrent URL"
                   autoComplete="off"
                   autoFocus
-                  onChange={(event) => setTorrentSource(event.target.value)}
+                  onChange={(event) => {
+                    setTorrentSource(event.target.value);
+                    setAddDialogError("");
+                  }}
                   placeholder="magnet:?xt=urn:btih:... or https://example.com/file.torrent"
                   value={torrentSource}
                 />
               </label>
-              {notice && <p className="notice" role="status">{notice}</p>}
+              {addDialogError && <p className="transfer-form-error" role="alert">{addDialogError}</p>}
               <div className="download-confirm-actions">
-                <button className="quiet-button" disabled={selectedNetworks.length < 1} onClick={() => void browseTorrentFile()} type="button">Browse .torrent</button>
+                <button className="quiet-button" disabled={selectedNetworks.length < 1 || addTransferBusy} onClick={() => void browseTorrentFile()} type="button">
+                  {addTransferBusy ? "Adding..." : "Browse .torrent"}
+                </button>
                 <div>
                   <button className="quiet-button" onClick={() => setAddDialog(undefined)} type="button">Cancel</button>
-                  <button className="primary-button" disabled={selectedNetworks.length < 1 || !torrentSource.trim()} type="submit">Add torrent</button>
+                  <button className="primary-button" disabled={selectedNetworks.length < 1 || !torrentSource.trim() || addTransferBusy} type="submit">
+                    {addTransferBusy ? "Adding..." : "Add torrent"}
+                  </button>
                 </div>
               </div>
             </form>

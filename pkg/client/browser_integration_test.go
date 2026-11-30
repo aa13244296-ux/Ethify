@@ -43,7 +43,26 @@ func TestBuildBrowserNativeHostManifest(t *testing.T) {
 	if manifest.Path != executable {
 		t.Fatalf("manifest executable = %q, want %q", manifest.Path, executable)
 	}
-	if len(manifest.AllowedOrigins) != 1 || manifest.AllowedOrigins[0] != "chrome-extension://"+id+"/" {
+	wantOrigins := []string{
+		"chrome-extension://" + braveExtensionID + "/",
+		"chrome-extension://" + alternateBraveExtensionID + "/",
+		"chrome-extension://" + id + "/",
+	}
+	if len(manifest.AllowedOrigins) != len(wantOrigins) {
+		t.Fatalf("manifest origins = %v, want %v", manifest.AllowedOrigins, wantOrigins)
+	}
+	for index, want := range wantOrigins {
+		if manifest.AllowedOrigins[index] != want {
+			t.Fatalf("manifest origin %d = %q, want %q", index, manifest.AllowedOrigins[index], want)
+		}
+	}
+	if got := browserNativeHostExtensionIDs(id); len(got) != 3 {
+		t.Fatalf("registered extension IDs = %v, want two built-ins and custom ID", got)
+	}
+	if got := browserNativeHostExtensionIDs(braveExtensionID); len(got) != 2 {
+		t.Fatalf("registered extension IDs with built-in as custom = %v, want no duplicate", got)
+	}
+	if manifest.AllowedOrigins[2] != "chrome-extension://"+id+"/" {
 		t.Fatalf("manifest origins = %v", manifest.AllowedOrigins)
 	}
 }

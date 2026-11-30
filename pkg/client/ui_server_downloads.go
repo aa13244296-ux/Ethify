@@ -70,7 +70,7 @@ func (u *UIServer) handleDownloadProbe(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"size":          probe.size,
 		"filename":      probe.filename,
-		"supportsRange": true,
+		"supportsRange": probe.supportsRange,
 	})
 }
 

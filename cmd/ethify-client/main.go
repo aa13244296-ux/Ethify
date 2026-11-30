@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -47,6 +48,7 @@ func main() {
 	daemonFlag := flag.Bool("daemon", false, "Run Ethify in the background")
 	daemonShortFlag := flag.Bool("d", false, "Run Ethify in the background (alias for -daemon)")
 	restartAsAdminFlag := flag.Bool("restart-as-admin", false, "Restart after the current instance exits for Windows elevation")
+	serviceModeFlag := flag.Bool("service", false, "Run a dedicated local service without attaching to an existing instance")
 
 	// Direct CLI connection flags
 	connectFlag := flag.Bool("connect", false, "Directly initiate tunnel from CLI")
@@ -93,19 +95,19 @@ func main() {
 		return
 	}
 
-	// Single instance check: if an instance is already running on httpFlag, open UI and exit
-	if !*connectFlag && !*restartAsAdminFlag {
+	// Reuse a running service on any Ethify dashboard port, preferring elevated instances.
+	if !*connectFlag && !*restartAsAdminFlag && !*serviceModeFlag {
 		checkClient := &http.Client{Timeout: 400 * time.Millisecond}
-		if resp, err := checkClient.Get(fmt.Sprintf("http://%s/api/status", *httpFlag)); err == nil {
-			_ = resp.Body.Close()
-			log.Printf("[Ethify] Instance already running on http://%s. Opening dashboard...", *httpFlag)
+		if serviceURL := findExistingEthifyDashboard(checkClient); serviceURL != "" {
+			address := strings.TrimPrefix(serviceURL, "http://")
+			log.Printf("[Ethify] Instance already running on %s. Opening dashboard...", serviceURL)
 			if transferSource != "" {
-				if err := forwardTorrentSource(*httpFlag, transferSource); err != nil {
+				if err := forwardTorrentSource(address, transferSource); err != nil {
 					log.Printf("[Ethify] Could not open torrent: %v", err)
 				}
 			}
 			if !*noBrowserFlag {
-				openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag), false)
+				openDesktopWindow(serviceURL, false)
 			}
 			return
 		}
@@ -187,6 +189,9 @@ func main() {
 	}
 
 	serverErr := make(chan error, 1)
+	if err := writeEthifyServiceAddress(*httpFlag); err != nil {
+		log.Printf("[Ethify] Could not save local service address: %v", err)
+	}
 	go func() {
 		serverErr <- uiServer.Start(*httpFlag)
 	}()
@@ -221,7 +226,6 @@ func main() {
 			log.Printf("UI server failed: %v", err)
 		}
 	}
-
 	log.Printf("==================================================")
 	log.Printf("  Ethify v%s", version)
 	log.Printf("  Dashboard: http://%s", *httpFlag)

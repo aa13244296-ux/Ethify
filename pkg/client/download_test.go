@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -742,10 +743,11 @@ func TestListDownloadNetworksReturnsActiveIPv4Interfaces(t *testing.T) {
 	}
 }
 
-func TestDownloadManagerRejectsServerWithoutRangeSupport(t *testing.T) {
+func TestDownloadManagerFallsBackToSingleAdapterWithoutRangeSupport(t *testing.T) {
 	loopbackIndex := testLoopbackInterfaceIndex(t)
+	const contents = "not ranged"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("not ranged"))
+		_, _ = io.WriteString(w, contents)
 	}))
 	defer server.Close()
 	target, err := url.Parse(server.URL + "/sample.bin")
@@ -754,15 +756,173 @@ func TestDownloadManagerRejectsServerWithoutRangeSupport(t *testing.T) {
 	}
 
 	manager := NewDownloadManager(t.TempDir())
-	_, err = manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
+	snapshot, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
 		{InterfaceIndex: loopbackIndex, Name: "Wi-Fi test", Address: "127.0.0.1"},
 		{InterfaceIndex: loopbackIndex, Name: "Ethernet test", Address: "127.0.0.2"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "did not honor byte ranges") {
-		t.Fatalf("error = %v, want range-support rejection", err)
+	if err != nil {
+		t.Fatalf("start download: %v", err)
 	}
-	if got := len(manager.List()); got != 0 {
-		t.Fatalf("created %d tasks after rejected range probe, want 0", got)
+	manager.mu.RLock()
+	streaming := manager.tasks[snapshot.ID].streaming
+	manager.mu.RUnlock()
+	if !streaming {
+		t.Fatal("snapshot.Streaming = false, want single-adapter fallback")
+	}
+	waitForDownloadState(t, manager, snapshot.ID, "completed")
+	got, err := os.ReadFile(filepath.Join(manager.outputDir, snapshot.Name))
+	if err != nil {
+		t.Fatalf("read completed download: %v", err)
+	}
+	if string(got) != contents {
+		t.Fatalf("download contents = %q, want %q", got, contents)
+	}
+}
+
+func TestSelectDownloadProbeAllowsUnknownSizeStreamFallback(t *testing.T) {
+	probe, err := selectDownloadProbe([]downloadNetworkProbe{
+		{
+			network: DownloadNetwork{Name: "stream adapter"},
+			probe:   downloadProbe{filename: "stream.bin"},
+			err:     errDownloadRangeUnsupported,
+		},
+	})
+	if err != nil {
+		t.Fatalf("select non-range probe: %v", err)
+	}
+	if probe.supportsRange || probe.filename != "stream.bin" {
+		t.Fatalf("selected probe = %+v, want unknown-size single-stream fallback", probe)
+	}
+}
+
+func TestSingleAdapterFallbackResumesAfterRestart(t *testing.T) {
+	payload := bytes.Repeat([]byte("resume-stream-"), 8192)
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	started := make(chan struct{}, 1)
+	var pauseInitial atomic.Bool
+	pauseInitial.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		if r.Header.Get("Range") != "" {
+			_, _ = w.Write(payload)
+			return
+		}
+		if pauseInitial.CompareAndSwap(true, false) {
+			_, _ = w.Write(payload[:16*1024])
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			started <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL + "/stream-resume.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := []DownloadNetwork{{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}}
+	directory := t.TempDir()
+	manager := NewDownloadManager(directory)
+	created, err := manager.startWithNetworks(context.Background(), target, network)
+	if err != nil {
+		t.Fatalf("start fallback download: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("single-adapter stream did not start")
+	}
+	if err := manager.Cancel(created.ID); err != nil {
+		t.Fatalf("pause stream: %v", err)
+	}
+	waitForDownloadState(t, manager, created.ID, "paused")
+	if err := manager.Close(); err != nil {
+		t.Fatalf("close first manager: %v", err)
+	}
+
+	manager = NewDownloadManager(directory)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close resumed manager: %v", err)
+		}
+	})
+	recovered := manager.List()
+	if len(recovered) != 1 || recovered[0].ID != created.ID || !recovered[0].CanResume {
+		t.Fatalf("recovered streaming downloads = %+v, want one resumable task", recovered)
+	}
+	if _, err := manager.resumeWithNetworks(context.Background(), created.ID, network); err != nil {
+		t.Fatalf("resume streaming download: %v", err)
+	}
+	waitForDownloadState(t, manager, created.ID, "completed")
+	actual, err := os.ReadFile(filepath.Join(directory, created.Name))
+	if err != nil {
+		t.Fatalf("read resumed stream: %v", err)
+	}
+	if !bytes.Equal(actual, payload) {
+		t.Fatal("resumed streaming download does not match server content")
+	}
+}
+
+func TestDownloadManagerSkipsUnreachableAdapterWhenAnotherProbeSucceeds(t *testing.T) {
+	payload := []byte("working adapter")
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bounds := strings.Split(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-")
+		if len(bounds) != 2 {
+			http.Error(w, "invalid range", http.StatusBadRequest)
+			return
+		}
+		start, err := strconv.Atoi(bounds[0])
+		if err != nil {
+			http.Error(w, "invalid range start", http.StatusBadRequest)
+			return
+		}
+		end, err := strconv.Atoi(bounds[1])
+		if err != nil || start < 0 || end < start || end >= len(payload) {
+			http.Error(w, "invalid range end", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL + "/fallback.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
+	snapshot, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
+		{InterfaceIndex: loopbackIndex, Name: "unreachable adapter", Address: "192.0.2.1"},
+		{InterfaceIndex: loopbackIndex, Name: "working adapter", Address: "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatalf("start download with one reachable adapter: %v", err)
+	}
+	waitForDownloadState(t, manager, snapshot.ID, "completed")
+	manager.mu.RLock()
+	task := manager.tasks[snapshot.ID]
+	manager.mu.RUnlock()
+	download := task.snapshot()
+	if len(download.Networks) != 1 || download.Networks[0].Name != "working adapter" {
+		t.Fatalf("download networks = %+v, want only working adapter", download.Networks)
+	}
+	actual, err := os.ReadFile(download.Location)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if !bytes.Equal(actual, payload) {
+		t.Fatalf("downloaded file = %q, want %q", actual, payload)
 	}
 }
 

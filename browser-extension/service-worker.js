@@ -1,12 +1,6 @@
-const DEFAULT_ETHIFI_URL = "http://127.0.0.1:18889";
-const DEFAULT_EXTENSIONS = ["7z", "avi", "csv", "doc", "docx", "dmg", "exe", "flac", "gz", "m4a", "mkv", "mov", "mp3", "mp4", "msi", "pdf", "ppt", "pptx", "rar", "tar", "torrent", "wav", "webm", "xls", "xlsx", "zip"];
+const DEFAULT_EXTENSIONS = "*";
 const altPressedTabs = new Set();
 const capturingDownloads = new Set();
-
-async function getEthifyURL() {
-  const settings = await chrome.storage.local.get({ ethifyURL: DEFAULT_ETHIFI_URL });
-  return settings.ethifyURL || DEFAULT_ETHIFI_URL;
-}
 
 async function setResult(message, failed = false) {
   await chrome.storage.local.set({ lastResult: message });
@@ -23,7 +17,7 @@ function extensionOf(value) {
 async function captureEnabledFor(value) {
   const settings = await chrome.storage.local.get({
     enabled: true,
-    extensions: DEFAULT_EXTENSIONS.join(","),
+    extensions: DEFAULT_EXTENSIONS,
   });
   if (!settings.enabled) return false;
   const allowed = settings.extensions
@@ -31,18 +25,22 @@ async function captureEnabledFor(value) {
     .map((extension) => extension.replace(/^\./, "").toLowerCase())
     .filter(Boolean);
   const extension = extensionOf(value);
-  return !extension || allowed.includes(extension);
+  return !extension || allowed.includes("*") || allowed.includes(extension);
+}
+
+async function ethifyIsReady(ethifyURL) {
+  const response = await fetch(`${ethifyURL}/api/browser-integration`);
+  if (!response.ok) return false;
+  const status = await response.json();
+  const allowedExtensionIDs = Array.isArray(status.extensionIds)
+    ? status.extensionIds
+    : [status.extensionId];
+  return status.supported === true &&
+    status.registered === true &&
+    allowedExtensionIDs.includes(chrome.runtime.id);
 }
 
 async function ensureEthify() {
-  let ethifyURL = await getEthifyURL();
-  try {
-    const response = await fetch(`${ethifyURL}/api/browser-integration`);
-    if (response.ok) return ethifyURL;
-  } catch {
-    // The native host can locate or start a compatible Ethify instance.
-  }
-
   let hostResult;
   try {
     hostResult = await chrome.runtime.sendNativeMessage("com.ethify.native_host", {
@@ -56,17 +54,18 @@ async function ensureEthify() {
   if (!hostResult?.ok) {
     throw new Error(hostResult?.error || "Could not start Ethify");
   }
-  if (typeof hostResult.url === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(hostResult.url)) {
-    ethifyURL = hostResult.url;
-    await chrome.storage.local.set({ ethifyURL });
+  const ethifyURL = hostResult.url;
+  if (typeof ethifyURL !== "string" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(ethifyURL)) {
+    throw new Error("Ethify Native Messaging host returned an invalid service URL");
   }
+  await chrome.storage.local.set({ ethifyURL });
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      const response = await fetch(`${ethifyURL}/api/browser-integration`);
-      if (response.ok) return ethifyURL;
+      if (await ethifyIsReady(ethifyURL)) return ethifyURL;
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      // The service may still be starting.
     }
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error("Ethify did not become ready; open Network / Diagnostics and register this extension ID");
 }
@@ -196,6 +195,16 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 chrome.downloads.onCreated.addListener((item) => {
   void captureDownload(item);
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (delta.state?.current !== "in_progress" && !delta.url?.current) return;
+  void chrome.downloads.search({ id: delta.id })
+    .then(([item]) => item && captureDownload(item))
+    .catch((error) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      void setResult(`Could not inspect browser download: ${detail}`, true);
+    });
 });
 
 chrome.runtime.onInstalled.addListener(() => {

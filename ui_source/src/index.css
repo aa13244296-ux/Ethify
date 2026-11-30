@@ -2201,6 +2201,12 @@ body {
   margin: 0;
 }
 
+.add-transfer-modal .transfer-form-error {
+  margin: 0;
+  color: #ff9a9a;
+  font-size: 12px;
+}
+
 .add-transfer-modal .download-confirm-actions > div {
   display: flex;
   gap: 8px;

@@ -5,9 +5,9 @@ package client
 import "errors"
 
 func RequestWindowsFirewallSetup() (string, error) {
-	return "", errors.New("Windows Firewall setup is available on Windows only")
+	return "", errors.New("windows firewall setup is available on Windows only")
 }
 
 func InstallWindowsFirewallRules() error {
-	return errors.New("Windows Firewall setup is available on Windows only")
+	return errors.New("windows firewall setup is available on Windows only")
 }

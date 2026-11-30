@@ -23,9 +23,9 @@ func isStateChangingMethod(method string) bool {
 	}
 }
 
-// isLocalOrigin accepts only loopback dashboards (including the Vite dev
-// server on another port). Any internet origin is rejected even before the
-// custom header check.
+// isLocalOrigin accepts loopback dashboards, the Vite dev server, and the
+// Wails desktop webview origin. Any internet origin is rejected even before
+// the custom header check.
 func isLocalOrigin(origin *url.URL) bool {
 	if origin == nil {
 		return false
@@ -34,7 +34,7 @@ func isLocalOrigin(origin *url.URL) bool {
 		return false
 	}
 	host := strings.ToLower(origin.Hostname())
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "wails.localhost"
 }
 
 func isBrowserExtensionOrigin(origin *url.URL) bool {

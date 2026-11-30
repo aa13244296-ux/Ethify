@@ -13,3 +13,7 @@ func registerBrowserNativeHost(string) error {
 func readBrowserNativeHostRegistration() (string, bool) {
 	return "", false
 }
+
+func readBrowserNativeHostExtensionIDs() ([]string, bool) {
+	return nil, false
+}

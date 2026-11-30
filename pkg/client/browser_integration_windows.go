@@ -17,6 +17,18 @@ func browserNativeMessagingSupported() bool {
 	return true
 }
 
+func browserNativeHostManifestPath() (string, error) {
+	configDir := os.Getenv("LOCALAPPDATA")
+	if configDir == "" {
+		var err error
+		configDir, err = os.UserConfigDir()
+		if err != nil {
+			return "", fmt.Errorf("locate per-user configuration directory: %w", err)
+		}
+	}
+	return filepath.Join(configDir, "Ethify", "Native Messaging", browserNativeHostName+".json"), nil
+}
+
 func registerBrowserNativeHost(extensionID string) error {
 	if !validBrowserExtensionID(extensionID) {
 		return errors.New("invalid browser extension ID")
@@ -57,39 +69,74 @@ func registerBrowserNativeHost(extensionID string) error {
 }
 
 func readBrowserNativeHostRegistration() (string, bool) {
+	ids, registered := readBrowserNativeHostExtensionIDs()
+	if !registered {
+		return "", false
+	}
+	for _, id := range ids {
+		if !isBuiltInBrowserExtensionID(id) {
+			return id, true
+		}
+	}
+	return ids[0], true
+}
+
+func readBrowserNativeHostExtensionIDs() ([]string, bool) {
 	manifestPath, err := browserNativeHostManifestPath()
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	manifestBytes, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	var manifest browserNativeHostManifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil || len(manifest.AllowedOrigins) != 1 {
-		return "", false
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil || len(manifest.AllowedOrigins) < len(builtInBrowserExtensionIDs) {
+		return nil, false
 	}
-	extensionID := manifest.AllowedOrigins[0]
 	const originPrefix = "chrome-extension://"
-	if len(extensionID) != len(originPrefix)+32+1 ||
-		extensionID[:len(originPrefix)] != originPrefix ||
-		extensionID[len(extensionID)-1] != '/' {
-		return "", false
+	ids := make([]string, 0, len(manifest.AllowedOrigins))
+	seen := make(map[string]struct{}, len(manifest.AllowedOrigins))
+	for _, origin := range manifest.AllowedOrigins {
+		if len(origin) != len(originPrefix)+32+1 ||
+			origin[:len(originPrefix)] != originPrefix ||
+			origin[len(origin)-1] != '/' {
+			return nil, false
+		}
+		id := origin[len(originPrefix) : len(origin)-1]
+		if !validBrowserExtensionID(id) {
+			return nil, false
+		}
+		if _, exists := seen[id]; exists {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
 	}
-	extensionID = extensionID[len(originPrefix) : len(extensionID)-1]
-	if !validBrowserExtensionID(extensionID) {
-		return "", false
+	for _, id := range builtInBrowserExtensionIDs {
+		if _, exists := seen[id]; !exists {
+			return nil, false
+		}
 	}
 	for _, path := range browserNativeMessagingRegistryPaths {
 		key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
 		if err != nil {
-			return "", false
+			return nil, false
 		}
 		registeredPath, _, err := key.GetStringValue("")
 		_ = key.Close()
 		if err != nil || !strings.EqualFold(filepath.Clean(registeredPath), filepath.Clean(manifestPath)) {
-			return "", false
+			return nil, false
 		}
 	}
-	return extensionID, true
+	return ids, true
+}
+
+func isBuiltInBrowserExtensionID(id string) bool {
+	for _, builtInID := range builtInBrowserExtensionIDs {
+		if id == builtInID {
+			return true
+		}
+	}
+	return false
 }

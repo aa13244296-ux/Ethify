@@ -14,6 +14,10 @@ import (
 
 const browserNativeHostName = "com.ethify.native_host"
 const browserNativeHostExecutableName = "EthifyNativeHost.exe"
+const braveExtensionID = "pafggbgldfgopipjlhmcfjohmdbkflpg"
+const alternateBraveExtensionID = "palggbgldfgopipjlhmcfjohmdbklipg"
+
+var builtInBrowserExtensionIDs = []string{braveExtensionID, alternateBraveExtensionID}
 
 var browserNativeMessagingRegistryPaths = []string{
 	`Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\` + browserNativeHostName,
@@ -31,12 +35,13 @@ type browserNativeHostManifest struct {
 }
 
 type browserIntegrationStatus struct {
-	Supported     bool   `json:"supported"`
-	Registered    bool   `json:"registered"`
-	Connected     bool   `json:"connected"`
-	ExtensionID   string `json:"extensionId"`
-	ExtensionPath string `json:"extensionPath"`
-	Error         string `json:"error,omitempty"`
+	Supported     bool     `json:"supported"`
+	Registered    bool     `json:"registered"`
+	Connected     bool     `json:"connected"`
+	ExtensionID   string   `json:"extensionId"`
+	ExtensionIDs  []string `json:"extensionIds"`
+	ExtensionPath string   `json:"extensionPath"`
+	Error         string   `json:"error,omitempty"`
 }
 
 func validBrowserExtensionID(id string) bool {
@@ -59,18 +64,6 @@ func browserExtensionDirectory() string {
 	return filepath.Join(filepath.Dir(executable), "browser-extension")
 }
 
-func browserNativeHostManifestPath() (string, error) {
-	configDir := os.Getenv("LOCALAPPDATA")
-	if configDir == "" {
-		var err error
-		configDir, err = os.UserConfigDir()
-		if err != nil {
-			return "", fmt.Errorf("locate per-user configuration directory: %w", err)
-		}
-	}
-	return filepath.Join(configDir, "Ethify", "Native Messaging", browserNativeHostName+".json"), nil
-}
-
 func browserNativeHostExecutablePath(executable string) string {
 	hostExecutable := filepath.Join(filepath.Dir(executable), browserNativeHostExecutableName)
 	info, err := os.Stat(hostExecutable)
@@ -78,6 +71,38 @@ func browserNativeHostExecutablePath(executable string) string {
 		return hostExecutable
 	}
 	return executable
+}
+
+func browserNativeHostExtensionIDs(customID string) []string {
+	ids := make([]string, 0, len(builtInBrowserExtensionIDs)+1)
+	seen := make(map[string]struct{}, cap(ids))
+	for _, id := range append(append([]string(nil), builtInBrowserExtensionIDs...), customID) {
+		if !validBrowserExtensionID(id) {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func browserNativeHostExtensionRegistered(extensionID string) bool {
+	if !validBrowserExtensionID(extensionID) {
+		return false
+	}
+	ids, registered := readBrowserNativeHostExtensionIDs()
+	if !registered {
+		return false
+	}
+	for _, id := range ids {
+		if id == extensionID {
+			return true
+		}
+	}
+	return false
 }
 
 func buildBrowserNativeHostManifest(executable, extensionID string) ([]byte, error) {
@@ -89,11 +114,13 @@ func buildBrowserNativeHostManifest(executable, extensionID string) ([]byte, err
 		return nil, fmt.Errorf("resolve Ethify executable path: %w", err)
 	}
 	manifest := browserNativeHostManifest{
-		Name:           browserNativeHostName,
-		Description:    "Starts the local Ethify download service for its browser extension",
-		Path:           absoluteExecutable,
-		Type:           "stdio",
-		AllowedOrigins: []string{"chrome-extension://" + extensionID + "/"},
+		Name:        browserNativeHostName,
+		Description: "Starts the local Ethify download service for its browser extension",
+		Path:        absoluteExecutable,
+		Type:        "stdio",
+	}
+	for _, id := range browserNativeHostExtensionIDs(extensionID) {
+		manifest.AllowedOrigins = append(manifest.AllowedOrigins, "chrome-extension://"+id+"/")
 	}
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -104,6 +131,7 @@ func buildBrowserNativeHostManifest(executable, extensionID string) ([]byte, err
 
 func (u *UIServer) browserIntegrationSnapshot() browserIntegrationStatus {
 	extensionID, registered := readBrowserNativeHostRegistration()
+	extensionIDs, _ := readBrowserNativeHostExtensionIDs()
 	u.browserIntegrationMu.Lock()
 	connected := registered && extensionID != "" &&
 		time.Since(u.browserIntegrationLastSeen) < 75*time.Second
@@ -113,6 +141,7 @@ func (u *UIServer) browserIntegrationSnapshot() browserIntegrationStatus {
 		Registered:    registered,
 		Connected:     connected,
 		ExtensionID:   extensionID,
+		ExtensionIDs:  extensionIDs,
 		ExtensionPath: browserExtensionDirectory(),
 	}
 }
@@ -164,8 +193,7 @@ func (u *UIServer) handleBrowserIntegrationHeartbeat(w http.ResponseWriter, r *h
 		writeJSONError(w, http.StatusForbidden, "browser extension origin is invalid")
 		return
 	}
-	extensionID, registered := readBrowserNativeHostRegistration()
-	if !registered || origin.Host != extensionID {
+	if !browserNativeHostExtensionRegistered(origin.Host) {
 		writeJSONError(w, http.StatusForbidden, "this extension ID is not registered with Ethify")
 		return
 	}

@@ -26,13 +26,13 @@
   <body>
     <h1>Ethify Download Catcher</h1>
     <p>Ethify captures matching browser downloads and detected media streams. Cookies are sent only to the local Ethify service.</p>
-    <label><input id="enabled" type="checkbox"> Catch supported downloads</label>
+    <label><input id="enabled" type="checkbox"> Catch browser downloads</label>
     <label class="filter">
-      <span>File extensions</span>
+      <span>File extensions (* = all)</span>
       <input id="extensions" type="text" aria-label="Allowed file extensions">
     </label>
     <button id="save" type="button">Save filter</button>
-    <p id="status" role="status">Hold Alt while starting a browser download to bypass Ethify. Unsupported downloads continue in the browser.</p>
+    <p id="status" role="status">Hold Alt while starting a browser download to bypass Ethify. Use * to catch every file type.</p>
     <script src="popup.js"></script>
   </body>
 </html>

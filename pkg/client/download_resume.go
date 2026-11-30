@@ -24,6 +24,7 @@ type downloadResumeRecord struct {
 	LastModified string            `json:"lastModified,omitempty"`
 	Completed    []bool            `json:"completed"`
 	Headers      map[string]string `json:"headers,omitempty"`
+	Streaming    bool              `json:"streaming,omitempty"`
 }
 
 func (m *DownloadManager) restore() error {
@@ -118,6 +119,7 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		resumePath: path,
 		ctx:        taskCtx,
 		cancel:     cancel,
+		streaming:  record.Streaming,
 		chunkSize:  record.ChunkSize,
 		completed:  append([]bool(nil), record.Completed...),
 		lastSample: time.Now(),
@@ -195,6 +197,7 @@ func (task *downloadTask) persistResumeState() error {
 		LastModified: task.modified,
 		Completed:    append([]bool(nil), task.completed...),
 		Headers:      headers,
+		Streaming:    task.streaming,
 	}
 	task.mu.Unlock()
 	if err := writeResumeState(task.resumePath, record); err != nil {
@@ -235,6 +238,7 @@ func (task *downloadTask) completeChunk(index int64) error {
 		LastModified: task.modified,
 		Completed:    append([]bool(nil), task.completed...),
 		Headers:      headers,
+		Streaming:    task.streaming,
 	}
 	task.mu.Unlock()
 	if err := writeResumeState(task.resumePath, record); err != nil {
