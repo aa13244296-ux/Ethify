@@ -159,15 +159,10 @@ func TestTestEnvironmentUsesIsolatedUserDirectories(t *testing.T) {
 	}
 }
 
-func newTestUIServer(t *testing.T, engine *Engine, pm *profiles.Manager, webDir string) *UIServer {
+func newTestUIServer(t *testing.T, _ *Engine, pm *profiles.Manager, webDir string) *UIServer {
 	t.Helper()
-	server := NewUIServer(engine, pm, webDir)
+	server := NewUIServer(pm, webDir)
 	t.Cleanup(func() {
-		if engine != nil {
-			if err := engine.Disconnect(); err != nil {
-				t.Errorf("disconnect test engine: %v", err)
-			}
-		}
 		if server.localRouter != nil && server.localRouter.Status().Active {
 			if err := server.localRouter.Close(); err != nil {
 				t.Errorf("close test local router: %v", err)

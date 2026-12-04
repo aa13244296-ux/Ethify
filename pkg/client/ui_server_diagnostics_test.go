@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
 )
 
 func newDiagnosticsTestServer(t *testing.T) *UIServer {
@@ -19,20 +17,8 @@ func newDiagnosticsTestServer(t *testing.T) *UIServer {
 	return server
 }
 
-func TestDiagnosticsExportExcludesPSK(t *testing.T) {
+func TestDiagnosticsExportOmitsRelayAndTunnelState(t *testing.T) {
 	server := newDiagnosticsTestServer(t)
-	relay := profiles.RelayEndpoint{
-		ID:       "secret-relay",
-		Name:     "Secret Relay",
-		Endpoint: "203.0.113.9:4433",
-		PSK:      "super-secret-psk-value",
-		Tier:     "custom",
-	}
-	if err := server.profileMgr.AddRelay(relay); err != nil {
-		t.Fatalf("add relay: %v", err)
-	}
-	server.configStore.AddCustomRelay(relay)
-
 	handler := server.setupRoutes()
 	req := httptest.NewRequest(http.MethodGet, "/api/diagnostics/export", nil)
 	rec := httptest.NewRecorder()
@@ -42,14 +28,10 @@ func TestDiagnosticsExportExcludesPSK(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, "super-secret-psk-value") {
-		t.Fatalf("snapshot leaked a relay PSK")
-	}
-	if !strings.Contains(body, "secret-relay") {
-		t.Fatalf("snapshot should list the relay without its PSK, got %s", body)
-	}
-	if !strings.Contains(body, `"psksIncluded":false`) {
-		t.Fatalf("snapshot should declare that PSKs are excluded, got %s", body)
+	for _, removed := range []string{`"tunnel"`, `"relayHistory"`, `"customRelays"`, `"lastSelectedRelay"`, `"psksIncluded"`} {
+		if strings.Contains(body, removed) {
+			t.Fatalf("snapshot contains removed relay/tunnel field %s: %s", removed, body)
+		}
 	}
 
 	var snap struct {
@@ -72,7 +54,8 @@ func TestDiagnosticsImportMergesSettings(t *testing.T) {
 		"app":             "ethify-client",
 		"psksIncluded":    false,
 		"config": map[string]any{
-			"nickname": "Tester#4321",
+			"nickname":          "Tester#4321",
+			"lastSelectedRelay": "obsolete-relay",
 			"tweaks": map[string]bool{
 				"tcpNoDelay": true,
 				"bogus":      true,
@@ -91,6 +74,8 @@ func TestDiagnosticsImportMergesSettings(t *testing.T) {
 				"id": "r", "name": "R", "endpoint": "198.51.100.1:4433",
 			}},
 		},
+		"tunnel":       map[string]any{"relayAddr": "obsolete.example:4433"},
+		"relayHistory": []map[string]any{{"endpoint": "obsolete.example:4433"}},
 	}
 	payload, _ := json.Marshal(snapshot)
 	req := httptest.NewRequest(http.MethodPost, "/api/diagnostics/import", bytes.NewReader(payload))
@@ -109,7 +94,7 @@ func TestDiagnosticsImportMergesSettings(t *testing.T) {
 		t.Fatalf("expected success, got %+v", result)
 	}
 	if len(result.Warnings) == 0 {
-		t.Fatalf("expected warnings for the unknown tweak, missing CIDRs and skipped relays")
+		t.Fatalf("expected warnings for the unknown tweak and custom game without CIDRs")
 	}
 
 	cfg := server.configStore.Get()

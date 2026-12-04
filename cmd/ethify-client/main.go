@@ -62,13 +62,6 @@ func main() {
 	serviceModeFlag := flag.Bool("service", false, "Run a dedicated local service without attaching to an existing instance")
 	taskbarActionFlag := flag.String("taskbar-action", "", "Run a Splixo taskbar action")
 
-	// Direct CLI connection flags
-	connectFlag := flag.Bool("connect", false, "Directly initiate tunnel from CLI")
-	relayFlag := flag.String("relay", "", "Relay server endpoint (host:port)")
-	pskFlag := flag.String("psk", "", "Pre-shared key")
-	gameFlag := flag.String("game", "", "Target game ID (e.g. valorant, cs2, pubg)")
-	regionFlag := flag.String("region", "asia-sg", "Target server region ID (e.g. asia-sg)")
-	forceFlag := flag.Bool("force", false, "Force install routes immediately without waiting for game process")
 	versionFlag := flag.Bool("version", false, "Print version")
 
 	flag.Parse()
@@ -109,7 +102,7 @@ func main() {
 	}
 
 	// Reuse a running service on any Splixo dashboard port, preferring elevated instances.
-	if !*connectFlag && !*restartAsAdminFlag && !*serviceModeFlag {
+	if !*restartAsAdminFlag && !*serviceModeFlag {
 		checkClient := &http.Client{Timeout: 400 * time.Millisecond}
 		if serviceURL := findExistingEthifyDashboard(checkClient); serviceURL != "" {
 			address := strings.TrimPrefix(serviceURL, "http://")
@@ -169,52 +162,15 @@ func main() {
 		if profilePath == "" {
 			modeStr = "embedded zero-config"
 		}
-		log.Printf("[Profiles] Loaded %d game profiles & %d configured relays (%s)", len(cat.Games), len(cat.Relays), modeStr)
+		log.Printf("[Profiles] Loaded %d game profiles (%s)", len(cat.Games), modeStr)
 	}
 
-	engine, err := client.NewEngine(pm)
-	if err != nil {
-		log.Fatalf("Failed to initialize client engine: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigChan)
 
-	// CLI Direct Mode
-	if *connectFlag {
-		if *relayFlag == "" || *pskFlag == "" {
-			log.Fatalf("Error: -relay and -psk are required when using -connect")
-		}
-		log.Printf("Connecting via CLI to %s for game %s (%s)...", *relayFlag, *gameFlag, *regionFlag)
-		if err := engine.Connect(*relayFlag, []byte(*pskFlag), *gameFlag, *regionFlag, *forceFlag); err != nil {
-			log.Fatalf("Connection failed: %v", err)
-		}
-
-		go func() {
-			sig := <-sigChan
-			log.Printf("[Client] Received signal %v, disconnecting...", sig)
-			_ = engine.Disconnect()
-			cancel()
-		}()
-		ticker := time.NewTicker(3 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				stats := engine.Stats()
-				log.Printf("[Status] %s | Ping: %d ms | Up: %d KB/s | Down: %d KB/s | Routes: %d | GameActive: %v",
-					stats.State, stats.PingMs, stats.UpRateBps/1024, stats.DownRateBps/1024, stats.RouteCount, stats.GameRunning)
-			}
-		}
-	}
-
 	// Web Dashboard Mode
-	uiServer := client.NewUIServer(engine, pm, "")
+	uiServer := client.NewUIServer(pm, "")
 	if transferSource != "" {
 		forwardTorrentWhenReady(*httpFlag, transferSource)
 	}
@@ -239,7 +195,7 @@ func main() {
 	} else {
 		select {
 		case sig := <-sigChan:
-			log.Printf("[Client] Received signal %v, disconnecting...", sig)
+			log.Printf("[Client] Received signal %v, shutting down dashboard...", sig)
 		case err := <-serverErr:
 			serverStopped = true
 			if err != nil {
@@ -248,15 +204,11 @@ func main() {
 		}
 	}
 
-	if err := engine.Disconnect(); err != nil {
-		log.Printf("[Client] Disconnect on shutdown failed: %v", err)
-	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
 	if err := uiServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[Client] Dashboard shutdown failed: %v", err)
 	}
-	cancel()
 	if !serverStopped {
 		if err := <-serverErr; err != nil {
 			log.Printf("UI server failed: %v", err)

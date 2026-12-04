@@ -66,64 +66,6 @@ func (u *UIServer) handleGameConnections(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// handlePeerRoutingToggle enables or disables opt-in /32 routing for the
-// public peers a running game process is observed talking to.
-func (u *UIServer) handlePeerRoutingToggle(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if u.engine == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "engine is not running")
-		return
-	}
-
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	u.engine.SetPeerRouting(req.Enabled)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"success":    true,
-		"enabled":    u.engine.PeerRoutingEnabled(),
-		"peerRoutes": u.engine.ActivePeerRoutes(),
-	})
-}
-
-// handleFullTunnelToggle enables or disables routing all IPv4 traffic through
-// the relay. This is an explicit user choice: while it is on, a slow or down
-// relay slows down or breaks normal browsing too.
-func (u *UIServer) handleFullTunnelToggle(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if u.engine == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "engine is not running")
-		return
-	}
-
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	u.engine.SetFullTunnel(req.Enabled)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"success": true,
-		"enabled": u.engine.FullTunnelEnabled(),
-	})
-}
-
 func (u *UIServer) handleLocalRouter(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet {
@@ -139,10 +81,6 @@ func (u *UIServer) handleLocalRouter(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if req.Enabled && u.engine != nil && u.engine.Stats().State == StateConnected {
-		writeJSONError(w, http.StatusConflict, "disconnect the relay tunnel before enabling the local router")
 		return
 	}
 	var err error

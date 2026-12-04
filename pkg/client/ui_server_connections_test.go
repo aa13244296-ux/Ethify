@@ -84,87 +84,6 @@ func TestGameConnectionsEndpointShape(t *testing.T) {
 	}
 }
 
-func TestPeerRoutingToggleEndpoint(t *testing.T) {
-	engine, err := NewEngine(nil)
-	if err != nil {
-		t.Fatalf("create engine: %v", err)
-	}
-	server := newTestUIServer(t, engine, nil, "")
-	handler := server.setupRoutes()
-
-	for _, want := range []bool{true, false} {
-		body, _ := json.Marshal(map[string]bool{"enabled": want})
-		req := httptest.NewRequest(http.MethodPost, "/api/peer-routing/toggle", bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-		var res struct {
-			Success bool `json:"success"`
-			Enabled bool `json:"enabled"`
-		}
-		if err := json.NewDecoder(rec.Body).Decode(&res); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		if !res.Success || res.Enabled != want {
-			t.Fatalf("toggle wanted %v, got %+v", want, res)
-		}
-	}
-}
-
-func TestPeerRoutingToggleRequiresEngine(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
-	handler := server.setupRoutes()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/peer-routing/toggle", bytes.NewReader([]byte(`{"enabled":true}`)))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 without an engine, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestFullTunnelToggleEndpoint(t *testing.T) {
-	engine, err := NewEngine(nil)
-	if err != nil {
-		t.Fatalf("create engine: %v", err)
-	}
-	server := newTestUIServer(t, engine, nil, "")
-	handler := server.setupRoutes()
-
-	for _, want := range []bool{true, false} {
-		body, _ := json.Marshal(map[string]bool{"enabled": want})
-		req := httptest.NewRequest(http.MethodPost, "/api/full-tunnel/toggle", bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-		var res struct {
-			Success bool `json:"success"`
-			Enabled bool `json:"enabled"`
-		}
-		if err := json.NewDecoder(rec.Body).Decode(&res); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		if !res.Success || res.Enabled != want {
-			t.Fatalf("full tunnel toggle wanted %v, got %+v", want, res)
-		}
-	}
-
-	// /api/status carries the flag even while disconnected.
-	statusReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
-	statusRec := httptest.NewRecorder()
-	handler.ServeHTTP(statusRec, statusReq)
-	if !strings.Contains(statusRec.Body.String(), "fullTunnel") {
-		t.Fatalf("status must expose fullTunnel, got %s", statusRec.Body.String())
-	}
-}
-
 func TestLocalRouterToggleEndpoint(t *testing.T) {
 	server := newTestUIServer(t, nil, nil, "")
 	router := &testLocalRouter{status: localRouterStatus{Available: true, Elevated: true}}
@@ -211,22 +130,6 @@ func TestLocalRouterToggleReturnsActivationFailure(t *testing.T) {
 	}
 	if result.Error != reason {
 		t.Fatalf("activation error = %q, want %q", result.Error, reason)
-	}
-}
-
-func TestConnectRejectsActiveLocalRouter(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
-	server.localRouter = &testLocalRouter{status: localRouterStatus{Active: true, Available: true}}
-	handler := server.setupRoutes()
-	body, _ := json.Marshal(map[string]string{
-		"relayEndpoint": "192.0.2.1:4433",
-		"psk":           "test",
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/connect", bytes.NewReader(body))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for conflicting tunnel, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -195,13 +195,7 @@ type RouterAdapterLoad = {
   bytesPerSecond: number;
 };
 
-type TunnelStatus = {
-  state: string;
-  active: boolean;
-  fullTunnel: boolean;
-  multipathActive: boolean;
-  multipathPaths?: string[];
-  relayAddr?: string;
+type AppStatus = {
   localRouter: {
     active: boolean;
     available: boolean;
@@ -514,14 +508,10 @@ function App() {
   const [firewallSetupBusy, setFirewallSetupBusy] = useState(false);
   const [firewallSetupStatus, setFirewallSetupStatus] = useState("");
   const browserExtensionDraftInitialized = useRef(false);
-  const [tunnel, setTunnel] = useState<TunnelStatus>({
-    state: "disconnected",
-    active: false,
-    fullTunnel: false,
-    multipathActive: false,
+  const [routerSnapshot, setRouterSnapshot] = useState<AppStatus>({
     localRouter: { active: false, available: false, elevated: false, networks: [] },
   });
-  const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [routerBusy, setRouterBusy] = useState(false);
   const [routerError, setRouterError] = useState("");
   const [rateCapDrafts, setRateCapDrafts] = useState<Record<number, string>>({});
   const [localProxy, setLocalProxy] = useState<LocalProxy>({
@@ -950,20 +940,16 @@ function App() {
         if (active) setNotice(error instanceof Error ? error.message : "Could not read torrent status.");
       }
     };
-    const refreshTunnel = async () => {
+    const refreshStatus = async () => {
       try {
-        const status = await api<TunnelStatus>("/api/status");
+        const status = await api<AppStatus>("/api/status");
         if (active) {
           setNotice("");
-          setTunnel(status);
+          setRouterSnapshot(status);
         }
       } catch {
         if (active) {
-          setTunnel({
-            state: "unavailable",
-            active: false,
-            fullTunnel: false,
-            multipathActive: false,
+          setRouterSnapshot({
             localRouter: { active: false, available: false, elevated: false, networks: [] },
           });
         }
@@ -1018,7 +1004,7 @@ function App() {
     void refreshNetworks();
     void refreshDownloads();
     void refreshTorrents();
-    void refreshTunnel();
+    void refreshStatus();
     void refreshLocalProxy();
     void refreshSystemProxy();
     void refreshSystemTraffic();
@@ -1027,7 +1013,7 @@ function App() {
     const timer = window.setInterval(() => {
       void refreshDownloads();
       void refreshTorrents();
-      void refreshTunnel();
+      void refreshStatus();
       void refreshLocalProxy();
       void refreshSystemProxy();
       void refreshSystemTraffic();
@@ -1634,22 +1620,22 @@ function App() {
   }
 
   async function toggleSystemWide() {
-    if (tunnelBusy) return;
-    const enabled = !tunnel.localRouter.active;
-    if (enabled && tunnel.localRouter.platform === "windows" && !tunnel.localRouter.elevated) {
+    if (routerBusy) return;
+    const enabled = !routerSnapshot.localRouter.active;
+    if (enabled && routerSnapshot.localRouter.platform === "windows" && !routerSnapshot.localRouter.elevated) {
       const reason = "Windows Administrator permission is required to open or create the Wintun adapter and install system routes.";
       setRouterError(reason);
       setNotice(reason);
       return;
     }
-    setTunnelBusy(true);
+    setRouterBusy(true);
     try {
-      const status = await api<TunnelStatus["localRouter"]>("/api/local-router", {
+      const status = await api<AppStatus["localRouter"]>("/api/local-router", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
       });
-      setTunnel((current) => ({ ...current, localRouter: { ...status, lastError: "" } }));
+      setRouterSnapshot((current) => ({ ...current, localRouter: { ...status, lastError: "" } }));
       setRouterError("");
       setNotice(enabled
         ? "Local system router enabled. Separate IPv4 connections are distributed across active adapters."
@@ -1659,7 +1645,7 @@ function App() {
       setRouterError(reason);
       setNotice(reason);
     } finally {
-      setTunnelBusy(false);
+      setRouterBusy(false);
     }
   }
 
@@ -1698,18 +1684,18 @@ function App() {
 
   async function saveAdapterRateCap(interfaceIndex: number) {
     const raw = rateCapDrafts[interfaceIndex];
-    const limitMbps = Number(raw ?? (tunnel.localRouter.adapterRateCaps?.[interfaceIndex] ?? 0) / 125_000);
+    const limitMbps = Number(raw ?? (routerSnapshot.localRouter.adapterRateCaps?.[interfaceIndex] ?? 0) / 125_000);
     if (!Number.isFinite(limitMbps) || limitMbps < 0 || limitMbps > 1_000_000) {
       setNotice("Enter a rate cap from 0 to 1,000,000 Mbps. Use 0 for unlimited.");
       return;
     }
     try {
-      const status = await api<TunnelStatus["localRouter"]>("/api/local-router/rate-limit", {
+      const status = await api<AppStatus["localRouter"]>("/api/local-router/rate-limit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ interfaceIndex, limitMbps }),
       });
-      setTunnel((current) => ({ ...current, localRouter: status }));
+      setRouterSnapshot((current) => ({ ...current, localRouter: status }));
       setRateCapDrafts((current) => {
         const next = { ...current };
         delete next[interfaceIndex];
@@ -2129,8 +2115,8 @@ function App() {
               </span>
               <span>Splixo</span>
             </a>
-            <span className={`router-badge ${tunnel.localRouter.active ? "active" : ""}`}>
-              ROUTER {tunnel.localRouter.active ? "ON" : "OFF"}
+            <span className={`router-badge ${routerSnapshot.localRouter.active ? "active" : ""}`}>
+              ROUTER {routerSnapshot.localRouter.active ? "ON" : "OFF"}
             </span>
           </div>
           <div className="window-controls" aria-label="Window controls">
@@ -2576,7 +2562,7 @@ function App() {
                 className={`sidebar-tab ${activeTab === "system" ? "active" : ""}`}
                 onClick={() => setActiveTab("system")}
                 type="button"
-              ><Icon name="ethernet" size={14} /><span>Multi-WAN Router</span><small className={`sidebar-state ${tunnel.localRouter.active ? "on" : ""}`}>{tunnel.localRouter.active ? "ON" : "OFF"}</small></button>
+              ><Icon name="ethernet" size={14} /><span>Multi-WAN Router</span><small className={`sidebar-state ${routerSnapshot.localRouter.active ? "on" : ""}`}>{routerSnapshot.localRouter.active ? "ON" : "OFF"}</small></button>
             </div>}
           </section>
         </nav>
@@ -2663,61 +2649,58 @@ function App() {
 
       <section className="router-dashboard" aria-label="System-wide router dashboard">
         <div className="router-overview">
-          <article className={`router-master-card ${tunnel.localRouter.active ? "is-enabled" : ""}`}>
+          <article className={`router-master-card ${routerSnapshot.localRouter.active ? "is-enabled" : ""}`}>
             <div className="router-card-heading">
               <h2>
-                {!tunnel.localRouter.available
+                {!routerSnapshot.localRouter.available
                   ? "Master Router (Windows only)"
-                  : tunnel.localRouter.platform === "linux" && !tunnel.localRouter.elevated
+                  : routerSnapshot.localRouter.platform === "linux" && !routerSnapshot.localRouter.elevated
                     ? "Master Router (permissions needed)"
                     : "Master Router"}
               </h2>
-              <span className={`router-mini-state ${tunnel.localRouter.active ? "on" : ""}`}>
-                {tunnel.localRouter.active ? "ON" : "OFF"}
+              <span className={`router-mini-state ${routerSnapshot.localRouter.active ? "on" : ""}`}>
+                {routerSnapshot.localRouter.active ? "ON" : "OFF"}
               </span>
             </div>
             <button
-              aria-checked={tunnel.localRouter.active}
+              aria-checked={routerSnapshot.localRouter.active}
               aria-label="System-wide local router"
-              className={`router-power-switch ${tunnel.localRouter.active ? "checked" : ""}`}
-              disabled={tunnelBusy || !tunnel.localRouter.available || (tunnel.active && !tunnel.localRouter.active)}
+              className={`router-power-switch ${routerSnapshot.localRouter.active ? "checked" : ""}`}
+              disabled={routerBusy || !routerSnapshot.localRouter.available}
               onClick={() => void toggleSystemWide()}
               role="switch"
               type="button"
             >
-              <span>{tunnelBusy ? "..." : tunnel.localRouter.active ? "ON" : "OFF"}</span>
+              <span>{routerBusy ? "..." : routerSnapshot.localRouter.active ? "ON" : "OFF"}</span>
               <i />
             </button>
             <p className="router-master-description">
-              {!tunnel.localRouter.available
+              {!routerSnapshot.localRouter.available
                 ? "System-Wide Local Router (Wintun)"
-                : tunnel.localRouter.platform === "linux"
+                : routerSnapshot.localRouter.platform === "linux"
                   ? "System-wide local router (TUN + policy routing, IPv4)"
                   : "System-Wide Local Router (Wintun)"}
             </p>
             <div className="router-flow-count">
-              <strong>{(tunnel.localRouter.tcpFlows ?? 0) + (tunnel.localRouter.udpFlows ?? 0)}</strong>
+              <strong>{(routerSnapshot.localRouter.tcpFlows ?? 0) + (routerSnapshot.localRouter.udpFlows ?? 0)}</strong>
               <span>Flows captured</span>
             </div>
             <p className="router-egress-count">
-              Direct egress: {tunnel.localRouter.activeEgress ?? 0} / {tunnel.localRouter.egressLimit ?? 512} active
+              Direct egress: {routerSnapshot.localRouter.activeEgress ?? 0} / {routerSnapshot.localRouter.egressLimit ?? 512} active
             </p>
-            {!tunnel.localRouter.active && !tunnel.localRouter.elevated && tunnel.localRouter.available && tunnel.localRouter.platform === "windows" && (
+            {!routerSnapshot.localRouter.active && !routerSnapshot.localRouter.elevated && routerSnapshot.localRouter.available && routerSnapshot.localRouter.platform === "windows" && (
               <div className="router-elevation-banner" role="alert">
-                <span>{routerError || tunnel.localRouter.lastError || "Windows Administrator permission is required to open or create the Wintun adapter and install system routes."}</span>
+                <span>{routerError || routerSnapshot.localRouter.lastError || "Windows Administrator permission is required to open or create the Wintun adapter and install system routes."}</span>
                 <button className="quiet-button" onClick={() => void restartAsAdministrator()} type="button">Restart as Administrator</button>
               </div>
             )}
-            {tunnel.active && !tunnel.localRouter.active && (
-              <p className="router-warning">Disconnect the relay tunnel before enabling local routing.</p>
+            {(routerError || routerSnapshot.localRouter.lastError) && (routerSnapshot.localRouter.platform !== "windows" || routerSnapshot.localRouter.elevated) && (
+              <p className="router-warning" role="alert">{routerError || routerSnapshot.localRouter.lastError}</p>
             )}
-            {(routerError || tunnel.localRouter.lastError) && (tunnel.localRouter.platform !== "windows" || tunnel.localRouter.elevated) && (
-              <p className="router-warning" role="alert">{routerError || tunnel.localRouter.lastError}</p>
-            )}
-            {!tunnel.localRouter.available && (
+            {!routerSnapshot.localRouter.available && (
               <p className="router-warning">The Wintun system-wide router is Windows-only. Linux supports per-adapter meters, downloads, torrents, and the local proxy.</p>
             )}
-            {tunnel.localRouter.available && tunnel.localRouter.platform === "linux" && !tunnel.localRouter.elevated && (
+            {routerSnapshot.localRouter.available && routerSnapshot.localRouter.platform === "linux" && !routerSnapshot.localRouter.elevated && (
               <p className="router-warning">Linux router needs root or CAP_NET_ADMIN and CAP_NET_RAW. Bound transfers need root or CAP_NET_RAW.</p>
             )}
           </article>
@@ -2778,8 +2761,8 @@ function App() {
             const down = traffic?.downRateBps ?? 0;
             const up = traffic?.upRateBps ?? 0;
             const max = Math.max(1, ...systemTraffic.adapters.map((adapter) => adapter.downRateBps));
-            const connected = (tunnel.localRouter.networks ?? []).some((network) => network.interfaceIndex === link.interfaceIndex);
-            const routerLoad = tunnel.localRouter.adapterLoads?.find((load) => load.interfaceIndex === link.interfaceIndex);
+            const connected = (routerSnapshot.localRouter.networks ?? []).some((network) => network.interfaceIndex === link.interfaceIndex);
+            const routerLoad = routerSnapshot.localRouter.adapterLoads?.find((load) => load.interfaceIndex === link.interfaceIndex);
             const color = /wi-?fi/i.test(link.name) ? "wifi" : "ethernet";
             return (
               <article className={`router-adapter-card ${color}`} key={link.interfaceIndex}>
@@ -2798,7 +2781,7 @@ function App() {
                     <i />{connected ? "Router ready" : "Connected"}
                   </span>
                 </div>
-                {tunnel.localRouter.active && routerLoad && (
+                {routerSnapshot.localRouter.active && routerLoad && (
                   <p className="router-flow-load">
                     Router egress: {routerLoad.activeFlows} flows · {dashboardSpeed(routerLoad.bytesPerSecond)}
                   </p>
@@ -2806,7 +2789,7 @@ function App() {
                 <div className="router-adapter-track">
                   <span style={{ width: `${Math.min(100, (100 * down) / max)}%` }} />
                 </div>
-                {tunnel.localRouter.platform !== "linux" && <div className="router-rate-cap">
+                {routerSnapshot.localRouter.platform !== "linux" && <div className="router-rate-cap">
                   <label htmlFor={`rate-cap-${link.interfaceIndex}`}>Router cap (Mbps, upload + download)</label>
                   <input
                     id={`rate-cap-${link.interfaceIndex}`}
@@ -2820,12 +2803,12 @@ function App() {
                     step="0.1"
                     type="number"
                     value={rateCapDrafts[link.interfaceIndex] ?? (
-                      (tunnel.localRouter.adapterRateCaps?.[link.interfaceIndex] ?? 0) / 125_000 || ""
+                      (routerSnapshot.localRouter.adapterRateCaps?.[link.interfaceIndex] ?? 0) / 125_000 || ""
                     )}
                   />
                   <button
                     className="quiet-button"
-                    disabled={!tunnel.localRouter.available}
+                    disabled={!routerSnapshot.localRouter.available}
                     onClick={() => void saveAdapterRateCap(link.interfaceIndex)}
                     type="button"
                   >
@@ -2838,9 +2821,9 @@ function App() {
           {links.length === 0 && <p className="router-empty">No active IPv4 adapters detected.</p>}
         </div>
         <p className="router-limitation">
-          {systemTraffic.supported && tunnel.localRouter.platform === "linux"
+          {systemTraffic.supported && routerSnapshot.localRouter.platform === "linux"
             ? "Speeds include all apps and show actual traffic per adapter. The Linux router routes IPv4 flows over physical adapters; system-wide routing requires root or CAP_NET_ADMIN plus CAP_NET_RAW."
-            : systemTraffic.supported && tunnel.localRouter.available
+            : systemTraffic.supported && routerSnapshot.localRouter.available
               ? "Speeds include all apps and show actual traffic per adapter. Splixo routes separate connections across links; one connection is never split. Each router cap is shared by upload and download on that adapter and only limits traffic routed through Wintun."
             : systemTraffic.supported
               ? "Speeds include all apps and show actual traffic per adapter. Multi-adapter downloads and torrents can use separate connections across selected links; the system-wide Wintun router is Windows-only."
@@ -2851,7 +2834,7 @@ function App() {
         )}
         {links.length < 2 && (
           <p className="notice" role="status">
-            {tunnel.localRouter.platform === "windows"
+            {routerSnapshot.localRouter.platform === "windows"
               ? links.length === 0
                 ? "Connect one active IPv4 adapter to start the Master Router. Additional adapters are added automatically for new connections."
                 : "The Master Router can run on this adapter now; additional adapters are added automatically for new connections when they connect."
@@ -2873,7 +2856,7 @@ function App() {
             <div className="firewall-setup-controls">
               <button
                 className="primary-button"
-                disabled={tunnel.localRouter.platform !== "windows" || firewallSetupBusy}
+                disabled={routerSnapshot.localRouter.platform !== "windows" || firewallSetupBusy}
                 onClick={() => void allowInWindowsFirewall()}
                 type="button"
               >

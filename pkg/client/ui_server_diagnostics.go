@@ -27,44 +27,29 @@ var diagnosticsKnownTweaks = map[string]bool{
 }
 
 type diagnosticsSystem struct {
-	OS         string `json:"os"`
-	Arch       string `json:"arch"`
-	Hostname   string `json:"hostname,omitempty"`
-	Elevated   bool   `json:"elevated"`
-	DriverMode string `json:"driverMode,omitempty"`
-}
-
-type diagnosticsRelay struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Endpoint  string `json:"endpoint"`
-	Continent string `json:"continent,omitempty"`
-	Location  string `json:"location,omitempty"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Hostname string `json:"hostname,omitempty"`
+	Elevated bool   `json:"elevated"`
 }
 
 type diagnosticsConfig struct {
-	Nickname          string                        `json:"nickname"`
-	LastSelectedGame  string                        `json:"lastSelectedGame,omitempty"`
-	LastSelectedRelay string                        `json:"lastSelectedRelay,omitempty"`
-	CustomGames       []profiles.GameDefinition     `json:"customGames"`
-	CustomRelays      []diagnosticsRelay            `json:"customRelays"`
-	Tweaks            map[string]bool               `json:"tweaks"`
-	GameServers       map[string][]GameServerRecord `json:"gameServers,omitempty"`
+	Nickname         string                        `json:"nickname"`
+	LastSelectedGame string                        `json:"lastSelectedGame,omitempty"`
+	CustomGames      []profiles.GameDefinition     `json:"customGames"`
+	Tweaks           map[string]bool               `json:"tweaks"`
+	GameServers      map[string][]GameServerRecord `json:"gameServers,omitempty"`
 }
 
 type diagnosticsSnapshot struct {
-	SnapshotVersion int                  `json:"snapshotVersion"`
-	App             string               `json:"app"`
-	GeneratedAt     time.Time            `json:"generatedAt"`
-	PSKsIncluded    bool                 `json:"psksIncluded"`
-	System          diagnosticsSystem    `json:"system"`
-	Tunnel          TunnelStats          `json:"tunnel"`
-	RelayHistory    []ProbeHistoryReport `json:"relayHistory"`
-	Config          diagnosticsConfig    `json:"config"`
+	SnapshotVersion int               `json:"snapshotVersion"`
+	App             string            `json:"app"`
+	GeneratedAt     time.Time         `json:"generatedAt"`
+	System          diagnosticsSystem `json:"system"`
+	Config          diagnosticsConfig `json:"config"`
 }
 
-// handleDiagnosticsExport writes a JSON snapshot of measured state plus the
-// user's non-secret settings. Relay pre-shared keys are never included.
+// handleDiagnosticsExport writes a JSON snapshot of system details and settings.
 func (u *UIServer) handleDiagnosticsExport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -72,54 +57,27 @@ func (u *UIServer) handleDiagnosticsExport(w http.ResponseWriter, r *http.Reques
 	}
 
 	hostname, _ := os.Hostname()
-	stats := TunnelStats{State: StateDisconnected}
-	if u.engine != nil {
-		stats = u.engine.Stats()
-	}
-
 	cfg := UserConfig{}
 	if u.configStore != nil {
 		cfg = u.configStore.Get()
-	}
-
-	relays := make([]diagnosticsRelay, 0, len(cfg.CustomRelays))
-	for _, rel := range cfg.CustomRelays {
-		relays = append(relays, diagnosticsRelay{
-			ID:        rel.ID,
-			Name:      rel.Name,
-			Endpoint:  rel.Endpoint,
-			Continent: rel.Continent,
-			Location:  rel.Location,
-		})
-	}
-
-	history := []ProbeHistoryReport{}
-	if u.prober != nil {
-		history = u.prober.HistorySnapshot()
 	}
 
 	snapshot := diagnosticsSnapshot{
 		SnapshotVersion: diagnosticsSnapshotVersion,
 		App:             "ethify-client",
 		GeneratedAt:     time.Now().UTC(),
-		PSKsIncluded:    false,
 		System: diagnosticsSystem{
-			OS:         runtime.GOOS,
-			Arch:       runtime.GOARCH,
-			Hostname:   hostname,
-			Elevated:   isProcessElevated(),
-			DriverMode: stats.DriverMode,
+			OS:       runtime.GOOS,
+			Arch:     runtime.GOARCH,
+			Hostname: hostname,
+			Elevated: isProcessElevated(),
 		},
-		Tunnel:       stats,
-		RelayHistory: history,
 		Config: diagnosticsConfig{
-			Nickname:          cfg.Nickname,
-			LastSelectedGame:  cfg.LastSelectedGame,
-			LastSelectedRelay: cfg.LastSelectedRelay,
-			CustomGames:       cfg.CustomGames,
-			CustomRelays:      relays,
-			Tweaks:            cfg.Tweaks,
-			GameServers:       cfg.GameServers,
+			Nickname:         cfg.Nickname,
+			LastSelectedGame: cfg.LastSelectedGame,
+			CustomGames:      cfg.CustomGames,
+			Tweaks:           cfg.Tweaks,
+			GameServers:      cfg.GameServers,
 		},
 	}
 
@@ -134,8 +92,7 @@ type diagnosticsImportResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// handleDiagnosticsImport merges a snapshot's non-secret settings back in.
-// Relay entries are reported as skipped because snapshots never carry PSKs.
+// handleDiagnosticsImport merges a snapshot's supported settings back in.
 func (u *UIServer) handleDiagnosticsImport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodPost {
@@ -207,14 +164,8 @@ func (u *UIServer) handleDiagnosticsImport(w http.ResponseWriter, r *http.Reques
 		result.Applied = append(result.Applied, fmt.Sprintf("%d custom game(s)", gamesApplied))
 	}
 
-	if len(snap.Config.CustomRelays) > 0 {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"skipped %d relay entr(ies): snapshots never contain pre-shared keys; add them again with their PSK",
-			len(snap.Config.CustomRelays)))
-	}
-
-	if snap.Config.LastSelectedGame != "" || snap.Config.LastSelectedRelay != "" {
-		u.configStore.SetSelections(snap.Config.LastSelectedGame, snap.Config.LastSelectedRelay)
+	if snap.Config.LastSelectedGame != "" {
+		u.configStore.SetSelections(snap.Config.LastSelectedGame, "")
 		result.Applied = append(result.Applied, "last selections")
 	}
 
