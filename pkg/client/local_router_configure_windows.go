@@ -11,22 +11,15 @@ import (
 	"sync"
 )
 
-// RouteManager retains router setup state independently of relay route helpers.
+// RouteManager configures the Windows local-router adapter.
 type RouteManager struct {
 	mu sync.Mutex
 
-	tunIfIndex          uint32
-	installedGameCIDRs  []string
-	installedPeers      []string
-	fullTunnelInstalled bool
-	pinnedRelayRoute    string
-	pinnedPhysIndex     uint32
+	tunIfIndex uint32
 }
 
 func NewRouteManager() *RouteManager {
-	return &RouteManager{
-		installedGameCIDRs: make([]string, 0),
-	}
+	return &RouteManager{}
 }
 
 // ConfigureAdapter sets the static IPv4 address, netmask, MTU and disables DAD.

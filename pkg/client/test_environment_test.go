@@ -159,7 +159,7 @@ func TestTestEnvironmentUsesIsolatedUserDirectories(t *testing.T) {
 	}
 }
 
-func newTestUIServer(t *testing.T, _ *Engine, pm *profiles.Manager, webDir string) *UIServer {
+func newTestUIServer(t *testing.T, pm *profiles.Manager, webDir string) *UIServer {
 	t.Helper()
 	server := NewUIServer(pm, webDir)
 	t.Cleanup(func() {

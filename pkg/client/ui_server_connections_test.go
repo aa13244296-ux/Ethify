@@ -40,7 +40,7 @@ func (r *testLocalRouter) Status() localRouterStatus { return r.status }
 func (r *testLocalRouter) Close() error              { return r.Disable() }
 
 func TestGameConnectionsEndpointShape(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/game-connections", nil)
@@ -85,7 +85,7 @@ func TestGameConnectionsEndpointShape(t *testing.T) {
 }
 
 func TestLocalRouterToggleEndpoint(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	router := &testLocalRouter{status: localRouterStatus{Available: true, Elevated: true}}
 	server.localRouter = router
 	handler := server.setupRoutes()
@@ -110,7 +110,7 @@ func TestLocalRouterToggleEndpoint(t *testing.T) {
 
 func TestLocalRouterToggleReturnsActivationFailure(t *testing.T) {
 	const reason = "Administrator permission is required to create or open the Wintun adapter"
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	server.localRouter = &testLocalRouter{
 		status: localRouterStatus{Available: true, Elevated: false},
 		err:    errors.New(reason),
@@ -134,7 +134,7 @@ func TestLocalRouterToggleReturnsActivationFailure(t *testing.T) {
 }
 
 func TestLocalRouterRateLimitEndpointPersistsCapAndRemovesItAtZero(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	server.configStore = NewConfigStore(filepath.Join(t.TempDir(), "user_config.json"))
 	router := &testLocalRouter{status: localRouterStatus{Available: true}}
 	server.localRouter = router
@@ -174,7 +174,7 @@ func TestLocalRouterRateLimitEndpointPersistsCapAndRemovesItAtZero(t *testing.T)
 }
 
 func TestLocalRouterRateLimitEndpointValidatesInput(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	server.localRouter = &testLocalRouter{status: localRouterStatus{Available: true}}
 	handler := server.setupRoutes()
 	for _, body := range []string{

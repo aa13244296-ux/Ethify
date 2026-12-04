@@ -9,7 +9,7 @@ import (
 )
 
 func TestRouteDetailReportsOnlyLocalHops(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/route-detail?gameId=valorant&regionId=asia-sg&relayEndpoint=ignored.example:443", nil)
@@ -59,7 +59,7 @@ func TestRouteDetailReportsOnlyLocalHops(t *testing.T) {
 }
 
 func TestRouteDetailRejectsUnknownRegion(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/route-detail?gameId=valorant&regionId=not-a-region", nil)
@@ -72,7 +72,7 @@ func TestRouteDetailRejectsUnknownRegion(t *testing.T) {
 }
 
 func TestRouteDetailRequiresRegionWithGame(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/route-detail?gameId=valorant", nil)

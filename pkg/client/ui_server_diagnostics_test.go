@@ -12,7 +12,7 @@ import (
 
 func newDiagnosticsTestServer(t *testing.T) *UIServer {
 	t.Helper()
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	server.configStore = NewConfigStore(filepath.Join(t.TempDir(), "user_config.json"))
 	return server
 }

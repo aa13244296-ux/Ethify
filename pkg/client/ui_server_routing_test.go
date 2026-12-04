@@ -9,7 +9,7 @@ import (
 )
 
 func TestAddGameValidatesCIDRs(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	invalid := map[string]any{
@@ -46,7 +46,7 @@ func TestAddGameValidatesCIDRs(t *testing.T) {
 }
 
 func TestDetectedProcessesReportsCatalogGames(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/detected-processes", nil)

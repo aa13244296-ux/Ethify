@@ -137,7 +137,7 @@ func TestHandleProxyLaunchRequiresActiveProxy(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("test executable"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	handler := newTestUIServer(t, nil, nil, "").setupRoutes()
+	handler := newTestUIServer(t, nil, "").setupRoutes()
 	body, err := json.Marshal(map[string]string{"executable": executable})
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestHandleProxyLaunchRequiresActiveProxy(t *testing.T) {
 }
 
 func TestHandleProxyLaunchRejectsUnknownPreset(t *testing.T) {
-	handler := newTestUIServer(t, nil, nil, "").setupRoutes()
+	handler := newTestUIServer(t, nil, "").setupRoutes()
 	request := httptest.NewRequest(http.MethodPost, "/api/launch-proxy", strings.NewReader(`{"preset":"unknown"}`))
 	request.Header.Set(dashboardRequestHeader, "1")
 	recorder := httptest.NewRecorder()

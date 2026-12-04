@@ -8,7 +8,7 @@ import (
 )
 
 func TestSystemInfoElevation(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest("GET", "/api/system-info", nil)

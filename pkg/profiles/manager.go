@@ -6,30 +6,18 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
-
-	"github.com/aa13244296-ux/ethify/pkg/relaytypes"
 )
 
 //go:embed embedded/profiles.json
 var defaultProfilesJSON []byte
 
-//go:embed embedded/relays.json
-var defaultRelaysJSON []byte
-
 // Manager manages game profiles.
 type Manager struct {
 	mu      sync.RWMutex
 	catalog ProfileCatalog
-	relays  []relaytypes.Endpoint
 	path    string
-}
-
-type profileFile struct {
-	ProfileCatalog
-	Relays []relaytypes.Endpoint `json:"relays"`
 }
 
 // NewManager loads the profile catalog from a file or falls back to the embedded default catalog.
@@ -41,10 +29,7 @@ func NewManager(filePath string) (*Manager, error) {
 	loadedFromDisk := false
 	if filePath != "" {
 		if data, err := os.ReadFile(filePath); err == nil {
-			var file profileFile
-			if err := json.Unmarshal(data, &file); err == nil {
-				m.catalog = file.ProfileCatalog
-				m.relays = file.Relays
+			if err := json.Unmarshal(data, &m.catalog); err == nil {
 				loadedFromDisk = true
 			}
 		}
@@ -60,16 +45,6 @@ func NewManager(filePath string) (*Manager, error) {
 		}
 	}
 
-	if len(m.relays) == 0 && filePath != "" {
-		relaysPath := filepath.Join(filepath.Dir(filePath), "relays.json")
-		if data, err := os.ReadFile(relaysPath); err == nil {
-			_ = json.Unmarshal(data, &m.relays)
-		}
-	}
-	if len(m.relays) == 0 && len(defaultRelaysJSON) > 0 {
-		_ = json.Unmarshal(defaultRelaysJSON, &m.relays)
-	}
-
 	return m, nil
 }
 
@@ -78,12 +53,6 @@ func (m *Manager) Catalog() ProfileCatalog {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.catalog
-}
-
-func (m *Manager) Relays() []relaytypes.Endpoint {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return append([]relaytypes.Endpoint(nil), m.relays...)
 }
 
 func (m *Manager) findGameByIDLocked(id string) (*GameDefinition, bool) {
@@ -158,20 +127,6 @@ func (m *Manager) AddGame(game GameDefinition) error {
 	}
 
 	m.catalog.Games = append(m.catalog.Games, game)
-	return m.saveLocked()
-}
-
-func (m *Manager) AddRelay(relay relaytypes.Endpoint) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for i, existing := range m.relays {
-		if strings.EqualFold(existing.ID, relay.ID) {
-			m.relays[i] = relay
-			return m.saveLocked()
-		}
-	}
-	m.relays = append(m.relays, relay)
 	return m.saveLocked()
 }
 

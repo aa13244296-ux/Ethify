@@ -9,7 +9,7 @@ import (
 )
 
 func TestGameServerHistoryEndpoint(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := server.setupRoutes()
 
 	// Empty history for an unknown game.

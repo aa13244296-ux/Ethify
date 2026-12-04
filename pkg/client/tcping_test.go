@@ -181,7 +181,7 @@ func TestHandleTCPPingRejectsUnsafeRequests(t *testing.T) {
 }
 
 func TestTCPPingRouteIsGuarded(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	handler := withLocalRequestGuard(server.setupRoutes())
 
 	// The browser CSRF guard must cover the TCP ping endpoint: without the

@@ -8,7 +8,7 @@ import (
 )
 
 func TestRemovedRemoteTunnelAndSquadRoutesReturnNotFound(t *testing.T) {
-	handler := newTestUIServer(t, nil, nil, "").setupRoutes()
+	handler := newTestUIServer(t, nil, "").setupRoutes()
 	paths := []string{
 		"/api/connect",
 		"/api/disconnect",
@@ -42,7 +42,7 @@ func TestRemovedRemoteTunnelAndSquadRoutesReturnNotFound(t *testing.T) {
 }
 
 func TestStatusContainsOnlyLocalRouterState(t *testing.T) {
-	server := newTestUIServer(t, nil, nil, "")
+	server := newTestUIServer(t, nil, "")
 	server.localRouter = &testLocalRouter{status: localRouterStatus{Active: true, Available: true}}
 
 	response := httptest.NewRecorder()
