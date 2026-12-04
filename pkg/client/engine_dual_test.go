@@ -11,6 +11,7 @@ import (
 	"github.com/aa13244296-ux/ethify/pkg/profiles"
 	"github.com/aa13244296-ux/ethify/pkg/protocol"
 	"github.com/aa13244296-ux/ethify/pkg/relay"
+	"github.com/aa13244296-ux/ethify/pkg/relaytypes"
 )
 
 func TestSetDualPathHonestStates(t *testing.T) {
@@ -59,10 +60,10 @@ func seedDualFixture(t *testing.T, standbyPSK, activePSK string) *Engine {
 	if err != nil {
 		t.Fatalf("profiles: %v", err)
 	}
-	_ = pm.AddRelay(profiles.RelayEndpoint{
+	_ = pm.AddRelay(relaytypes.Endpoint{
 		ID: "primary", Name: "Primary", Endpoint: "198.51.100.10:4433", PSK: activePSK,
 	})
-	_ = pm.AddRelay(profiles.RelayEndpoint{
+	_ = pm.AddRelay(relaytypes.Endpoint{
 		ID: "standby", Name: "Standby", Endpoint: "203.0.113.10:4433", PSK: standbyPSK,
 	})
 

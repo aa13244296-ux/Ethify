@@ -23,21 +23,9 @@ type GameDefinition struct {
 	Regions        []GameRegion `json:"regions"`
 }
 
-// RelayEndpoint describes a Ethify relay server.
-type RelayEndpoint struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Continent string `json:"continent,omitempty"`
-	Location  string `json:"location"`
-	Endpoint  string `json:"endpoint"` // host:port
-	PSK       string `json:"psk,omitempty"`
-	Tier      string `json:"tier,omitempty"`
-}
-
-// ProfileCatalog contains all games and known relays.
+// ProfileCatalog contains game definitions.
 type ProfileCatalog struct {
 	SchemaVersion int              `json:"schemaVersion"`
 	UpdatedUtc    time.Time        `json:"updatedUtc"`
 	Games         []GameDefinition `json:"games"`
-	Relays        []RelayEndpoint  `json:"relays"`
 }

@@ -1,9 +1,11 @@
 package client
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aa13244296-ux/ethify/pkg/profiles"
@@ -44,20 +46,7 @@ func TestConfigStorePersistence(t *testing.T) {
 		t.Fatalf("expected 1 custom game with id testgame, got %+v", cs.Get().CustomGames)
 	}
 
-	// 3. Add custom relay
-	customRelay := profiles.RelayEndpoint{
-		ID:       "tokyo-test",
-		Name:     "Tokyo Test Node",
-		Endpoint: "192.0.2.1:51820",
-		Location: "Tokyo, Japan",
-		Tier:     "custom",
-	}
-	cs.AddCustomRelay(customRelay)
-	if len(cs.Get().CustomRelays) != 1 || cs.Get().CustomRelays[0].ID != "tokyo-test" {
-		t.Fatalf("expected 1 custom relay, got %+v", cs.Get().CustomRelays)
-	}
-
-	// 4. Update Tweaks
+	// 3. Update Tweaks
 	cs.SetTweaks(map[string]bool{
 		"tcpNoDelay":   false,
 		"disableNagle": true,
@@ -66,7 +55,7 @@ func TestConfigStorePersistence(t *testing.T) {
 		t.Fatalf("tweaks were not properly updated: %+v", cs.Get().Tweaks)
 	}
 
-	// 5. Create a second instance pointing to the same path to verify reload
+	// 4. Create a second instance pointing to the same path to verify reload
 	cs2 := NewConfigStore(cfgPath)
 	cfg2 := cs2.Get()
 	if cfg2.Nickname != "CyberSniper#9999" {
@@ -74,9 +63,6 @@ func TestConfigStorePersistence(t *testing.T) {
 	}
 	if len(cfg2.CustomGames) != 1 || cfg2.CustomGames[0].Name != "Test Shooter" {
 		t.Fatalf("expected reloaded custom game Test Shooter, got %+v", cfg2.CustomGames)
-	}
-	if len(cfg2.CustomRelays) != 1 || cfg2.CustomRelays[0].Endpoint != "192.0.2.1:51820" {
-		t.Fatalf("expected reloaded custom relay, got %+v", cfg2.CustomRelays)
 	}
 }
 
@@ -117,30 +103,82 @@ func TestConfigStorePersistsAndCopiesAdapterRateCaps(t *testing.T) {
 	}
 }
 
-func TestAddRecentRelay(t *testing.T) {
-	cs := NewConfigStore(filepath.Join(t.TempDir(), "user_config.json"))
-
-	cs.AddRecentRelay("a:1")
-	cs.AddRecentRelay("b:2")
-	cs.AddRecentRelay("a:1") // dedupe and move to front
-	cs.AddRecentRelay("c:3")
-	cs.AddRecentRelay("d:4") // cap at three entries
-
-	got := cs.Get().RecentRelays
-	want := []string{"d:4", "c:3", "a:1"}
-	if len(got) != len(want) {
-		t.Fatalf("recent relays = %v, want %v", got, want)
+func TestConfigStoreLoadsLegacyRelayFieldsAndPreservesOtherSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "user_config.json")
+	downloadDir := filepath.Join(t.TempDir(), "downloads")
+	legacy := map[string]any{
+		"nickname":          "Legacy user",
+		"lastSelectedGame":  "valorant",
+		"lastSelectedRelay": "old-relay",
+		"customGames": []profiles.GameDefinition{{
+			ID:           "custom-game",
+			Name:         "Custom Game",
+			Category:     "FPS",
+			ProcessNames: []string{"custom.exe"},
+			Regions: []profiles.GameRegion{{
+				ID:     "test-region",
+				Name:   "Test Region",
+				CIDRs:  []string{"203.0.113.0/24"},
+				Source: "legacy",
+			}},
+		}},
+		"customRelays": []map[string]string{{
+			"id": "old-relay", "name": "Old relay", "endpoint": "192.0.2.10:51820",
+			"location": "Test", "psk": "legacy-secret",
+		}},
+		"recentRelays":      []string{"192.0.2.10:51820"},
+		"tweaks":            map[string]bool{"tcpNoDelay": false, "disableNagle": true},
+		"gameServers":       map[string][]GameServerRecord{"valorant": {{Host: "203.0.113.8", Port: 443, AvgMs: 42, Samples: 3}}},
+		"adapterRateCaps":   map[string]uint64{"7": 125000},
+		"downloadDirectory": downloadDir,
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("recent relays = %v, want %v", got, want)
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewConfigStore(path)
+	got := store.Get()
+	if got.Nickname != "Legacy user" || got.LastSelectedGame != "valorant" {
+		t.Fatalf("legacy user/game settings not loaded: %+v", got)
+	}
+	if len(got.CustomGames) != 1 || got.CustomGames[0].ID != "custom-game" {
+		t.Fatalf("custom game was not loaded: %+v", got.CustomGames)
+	}
+	if got.Tweaks["tcpNoDelay"] || !got.Tweaks["disableNagle"] {
+		t.Fatalf("tweak settings were not loaded: %+v", got.Tweaks)
+	}
+	if len(got.GameServers["valorant"]) != 1 || got.GameServers["valorant"][0].AvgMs != 42 {
+		t.Fatalf("game-server history was not loaded: %+v", got.GameServers)
+	}
+	if got.AdapterRateCaps[7] != 125000 || got.DownloadDirectory != downloadDir {
+		t.Fatalf("adapter/download settings were not loaded: %+v", got)
+	}
+
+	store.SetNickname("Updated user")
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted map[string]json.RawMessage
+	if err := json.Unmarshal(saved, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []string{"lastSelectedRelay", "customRelays", "recentRelays"} {
+		if _, exists := persisted[removed]; exists {
+			t.Errorf("removed relay field %q was written back", removed)
 		}
 	}
-
-	// Empty input is ignored.
-	cs.AddRecentRelay("   ")
-	if got := cs.Get().RecentRelays; len(got) != 3 {
-		t.Fatalf("empty input must not change the list: %v", got)
+	for _, preserved := range []string{"lastSelectedGame", "customGames", "tweaks", "gameServers", "adapterRateCaps", "downloadDirectory"} {
+		if _, exists := persisted[preserved]; !exists {
+			t.Errorf("unrelated field %q was lost on save", preserved)
+		}
+	}
+	if !strings.Contains(string(persisted["nickname"]), "Updated user") {
+		t.Errorf("nickname update was not persisted: %s", persisted["nickname"])
 	}
 }
 

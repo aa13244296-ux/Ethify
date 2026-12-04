@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
 	"github.com/aa13244296-ux/ethify/pkg/protocol"
+	"github.com/aa13244296-ux/ethify/pkg/relaytypes"
 )
 
 func TestRoutedLocalUDPAddr(t *testing.T) {
@@ -87,7 +87,7 @@ func TestProbeResultCarriesMethodAndSource(t *testing.T) {
 	cfg := DefaultProberConfig()
 	cfg.ICMPProbe = false
 	cfg.SampleTimeout = 150 * time.Millisecond
-	relay := profiles.RelayEndpoint{
+	relay := relaytypes.Endpoint{
 		ID:       "local",
 		Name:     "Local",
 		Endpoint: "127.0.0.1:1",
@@ -102,26 +102,6 @@ func TestProbeResultCarriesMethodAndSource(t *testing.T) {
 	}
 	if result.SourceAddress == "" || net.ParseIP(result.SourceAddress) == nil {
 		t.Fatalf("SourceAddress = %q; want an IP literal", result.SourceAddress)
-	}
-}
-
-func TestCalculateMedian(t *testing.T) {
-	tests := []struct {
-		input    []float64
-		expected float64
-	}{
-		{[]float64{}, 0},
-		{[]float64{15.0}, 15.0},
-		{[]float64{30.0, 10.0, 20.0}, 20.0},
-		{[]float64{10.0, 20.0, 30.0, 40.0}, 25.0},
-		{[]float64{5.5, 9.2, 1.1, 7.8, 3.4}, 5.5},
-	}
-
-	for i, tc := range tests {
-		got := calculateMedian(tc.input)
-		if math.Abs(got-tc.expected) > 0.001 {
-			t.Errorf("[%d] calculateMedian(%v) = %f; want %f", i, tc.input, got, tc.expected)
-		}
 	}
 }
 
@@ -147,7 +127,7 @@ func TestCalculateJitter(t *testing.T) {
 }
 
 func TestFilterRelaysByContinent(t *testing.T) {
-	relays := []profiles.RelayEndpoint{
+	relays := []relaytypes.Endpoint{
 		{ID: "r1", Continent: "Asia-Pacific", Name: "Singapore #1"},
 		{ID: "r2", Continent: "Europe", Name: "Frankfurt #1"},
 		{ID: "r3", Continent: "North America", Name: "Virginia #1"},
@@ -267,7 +247,7 @@ func TestProbeEndpointSuccess(t *testing.T) {
 		SampleInterval: 10 * time.Millisecond,
 	})
 
-	relay := profiles.RelayEndpoint{
+	relay := relaytypes.Endpoint{
 		ID:        "mock-sg-1",
 		Name:      "Mock Singapore",
 		Endpoint:  endpoint,
@@ -303,7 +283,7 @@ func TestProbeEndpointUnreachable(t *testing.T) {
 		SampleInterval: 10 * time.Millisecond,
 	})
 
-	relay := profiles.RelayEndpoint{
+	relay := relaytypes.Endpoint{
 		ID:        "dead-relay",
 		Name:      "Dead Relay",
 		Endpoint:  "127.0.0.1:59999", // Unused port
@@ -333,7 +313,7 @@ func TestProbeAllAndSelectBest(t *testing.T) {
 	_, fastEndpoint := startMockRelayUDPServer(t, psk, 5*time.Millisecond)
 	_, slowEndpoint := startMockRelayUDPServer(t, psk, 200*time.Millisecond)
 
-	relays := []profiles.RelayEndpoint{
+	relays := []relaytypes.Endpoint{
 		{ID: "slow-node", Name: "Slow Relay", Endpoint: slowEndpoint, Continent: "Europe", PSK: string(psk)},
 		{ID: "dead-node", Name: "Dead Relay", Endpoint: "127.0.0.1:59998", Continent: "US", PSK: string(psk)},
 		{ID: "fast-node", Name: "Fast Relay", Endpoint: fastEndpoint, Continent: "Asia", PSK: string(psk)},
@@ -431,7 +411,7 @@ func TestProbeHistoryAccumulates(t *testing.T) {
 		SampleTimeout:  1 * time.Second,
 		SampleInterval: 5 * time.Millisecond,
 	})
-	relay := profiles.RelayEndpoint{
+	relay := relaytypes.Endpoint{
 		ID:       "history-relay",
 		Name:     "History Relay",
 		Endpoint: endpoint,
@@ -473,7 +453,7 @@ func TestProbeHistorySkipsMissingPSK(t *testing.T) {
 		SampleTimeout:  50 * time.Millisecond,
 		SampleInterval: 5 * time.Millisecond,
 	})
-	result := prober.ProbeEndpoint(context.Background(), profiles.RelayEndpoint{
+	result := prober.ProbeEndpoint(context.Background(), relaytypes.Endpoint{
 		ID:       "no-psk",
 		Endpoint: "127.0.0.1:59997",
 	}, 1)
@@ -491,7 +471,7 @@ func TestProbeEndpointWithAnchorMeasuresRelaySegment(t *testing.T) {
 		SampleTimeout:  1 * time.Second,
 		SampleInterval: 5 * time.Millisecond,
 	})
-	relay := profiles.RelayEndpoint{
+	relay := relaytypes.Endpoint{
 		ID:       "anchor-relay",
 		Endpoint: endpoint,
 		PSK:      string(psk),
@@ -527,7 +507,7 @@ func TestProbeEndpointWithoutAnchorReplyDegradesGracefully(t *testing.T) {
 		SampleTimeout:  1 * time.Second,
 		SampleInterval: 5 * time.Millisecond,
 	})
-	relay := profiles.RelayEndpoint{
+	relay := relaytypes.Endpoint{
 		ID:       "silent-anchor-relay",
 		Endpoint: endpoint,
 		PSK:      string(psk),

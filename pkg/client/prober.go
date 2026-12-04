@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
 	"github.com/aa13244296-ux/ethify/pkg/protocol"
+	"github.com/aa13244296-ux/ethify/pkg/relaytypes"
 )
 
 // ProbeResult holds latency, jitter, loss, and composite score metrics for a relay node.
@@ -213,14 +213,14 @@ func NewProberWithConfig(cfg ProberConfig) *Prober {
 }
 
 // ProbeEndpoint tests an individual relay node and returns detailed telemetry.
-func (p *Prober) ProbeEndpoint(ctx context.Context, relay profiles.RelayEndpoint, samples int) ProbeResult {
+func (p *Prober) ProbeEndpoint(ctx context.Context, relay relaytypes.Endpoint, samples int) ProbeResult {
 	return p.ProbeEndpointWithAnchor(ctx, relay, samples, 0)
 }
 
 // ProbeEndpointWithAnchor also asks the relay for its own RTT to an allowlisted
 // anchor (protocol.AnchorProbeTargets) when anchorID is not zero, so callers
 // can score the whole client->relay->anchor segment instead of one hop.
-func (p *Prober) ProbeEndpointWithAnchor(ctx context.Context, relay profiles.RelayEndpoint, samples int, anchorID byte) (result ProbeResult) {
+func (p *Prober) ProbeEndpointWithAnchor(ctx context.Context, relay relaytypes.Endpoint, samples int, anchorID byte) (result ProbeResult) {
 	if samples <= 0 {
 		samples = p.cfg.DefaultSamples
 	}
@@ -632,14 +632,14 @@ func calculateStdDev(vals []float64) float64 {
 // ProbeAll concurrently probes all provided relays and returns sorted results.
 // Reachable relays are sorted with lowest composite score first.
 // The top reachable relay is marked with IsOptimal = true.
-func (p *Prober) ProbeAll(ctx context.Context, relays []profiles.RelayEndpoint, concurrency int) []ProbeResult {
+func (p *Prober) ProbeAll(ctx context.Context, relays []relaytypes.Endpoint, concurrency int) []ProbeResult {
 	return p.ProbeAllWithAnchor(ctx, relays, concurrency, 0)
 }
 
 // ProbeAllWithAnchor additionally asks every reachable relay for its own RTT to
 // one allowlisted anchor and sorts by the measured client->relay->anchor total
 // when those per-segment values exist.
-func (p *Prober) ProbeAllWithAnchor(ctx context.Context, relays []profiles.RelayEndpoint, concurrency int, anchorID byte) []ProbeResult {
+func (p *Prober) ProbeAllWithAnchor(ctx context.Context, relays []relaytypes.Endpoint, concurrency int, anchorID byte) []ProbeResult {
 	if len(relays) == 0 {
 		return nil
 	}
@@ -653,7 +653,7 @@ func (p *Prober) ProbeAllWithAnchor(ctx context.Context, relays []profiles.Relay
 	results := make([]ProbeResult, len(relays))
 	type probeTask struct {
 		index int
-		relay profiles.RelayEndpoint
+		relay relaytypes.Endpoint
 	}
 
 	taskCh := make(chan probeTask, len(relays))
@@ -741,13 +741,13 @@ func rankProbeResults(results []ProbeResult) {
 }
 
 // SelectBest evaluates the given candidate relays and returns the optimal node.
-func (p *Prober) SelectBest(ctx context.Context, relays []profiles.RelayEndpoint) (*ProbeResult, error) {
+func (p *Prober) SelectBest(ctx context.Context, relays []relaytypes.Endpoint) (*ProbeResult, error) {
 	return p.SelectBestWithAnchor(ctx, relays, 0)
 }
 
 // SelectBestWithAnchor ranks candidates by the measured client->relay->anchor
 // path when an anchor id is given, falling back to the client->relay score.
-func (p *Prober) SelectBestWithAnchor(ctx context.Context, relays []profiles.RelayEndpoint, anchorID byte) (*ProbeResult, error) {
+func (p *Prober) SelectBestWithAnchor(ctx context.Context, relays []relaytypes.Endpoint, anchorID byte) (*ProbeResult, error) {
 	if len(relays) == 0 {
 		return nil, errors.New("no relays provided")
 	}
@@ -764,35 +764,19 @@ func (p *Prober) SelectBestWithAnchor(ctx context.Context, relays []profiles.Rel
 }
 
 // FilterRelaysByContinent filters endpoints by continent name (case-insensitive).
-func FilterRelaysByContinent(relays []profiles.RelayEndpoint, continent string) []profiles.RelayEndpoint {
+func FilterRelaysByContinent(relays []relaytypes.Endpoint, continent string) []relaytypes.Endpoint {
 	cLower := strings.TrimSpace(strings.ToLower(continent))
 	if cLower == "" || cLower == "all" || cLower == "global" {
 		return relays
 	}
 
-	var filtered []profiles.RelayEndpoint
+	var filtered []relaytypes.Endpoint
 	for _, r := range relays {
 		if strings.ToLower(r.Continent) == cLower || strings.Contains(strings.ToLower(r.Name), cLower) {
 			filtered = append(filtered, r)
 		}
 	}
 	return filtered
-}
-
-// calculateMedian returns the median value of a float slice.
-func calculateMedian(vals []float64) float64 {
-	if len(vals) == 0 {
-		return 0
-	}
-	sorted := make([]float64, len(vals))
-	copy(sorted, vals)
-	sort.Float64s(sorted)
-
-	n := len(sorted)
-	if n%2 == 1 {
-		return sorted[n/2]
-	}
-	return (sorted[n/2-1] + sorted[n/2]) / 2.0
 }
 
 // calculateJitter computes the mean absolute difference of consecutive RTTs.
@@ -805,12 +789,6 @@ func calculateJitter(vals []float64) float64 {
 		diffSum += math.Abs(vals[i] - vals[i-1])
 	}
 	return diffSum / float64(len(vals)-1)
-}
-
-// roundTo rounds a float64 to the specified number of decimal places.
-func roundTo(val float64, decimals int) float64 {
-	factor := math.Pow(10, float64(decimals))
-	return math.Round(val*factor) / factor
 }
 
 // AdvisorVerdict represents the high-level recommendation for the user's route.
@@ -932,80 +910,4 @@ func CalculateRouteAdvice(directRTT, directLoss float64, bestRelay *ProbeResult)
 		Summary:          fmt.Sprintf("Direct path (%.1fms) and %s (%.1fms) provide equivalent speeds. Boost is optional.", directRTT, bestRelay.Name, relayRTT),
 		Timestamp:        now,
 	}
-}
-
-// ProbeDirectGateway measures round-trip time directly to a game server or public gateway without using the relay.
-func (p *Prober) ProbeDirectGateway(ctx context.Context, hostPort string) (float64, float64, error) {
-	if hostPort == "" {
-		return 0, 0, errors.New("empty target host")
-	}
-
-	var rtts []float64
-	attempts := 3
-	lossCount := 0
-
-	for i := 0; i < attempts; i++ {
-		select {
-		case <-ctx.Done():
-			return 0, 0, ctx.Err()
-		default:
-		}
-
-		start := time.Now()
-		d := net.Dialer{Timeout: 800 * time.Millisecond}
-		conn, err := d.DialContext(ctx, "tcp", hostPort)
-		if err != nil {
-			// Fallback to UDP check
-			uConn, uErr := d.DialContext(ctx, "udp", hostPort)
-			if uErr != nil {
-				lossCount++
-				continue
-			}
-			_ = uConn.Close()
-			lossCount++
-			continue
-		}
-		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
-		_ = conn.Close()
-		rtts = append(rtts, elapsed)
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	lossPct := (float64(lossCount) / float64(attempts)) * 100.0
-	if len(rtts) == 0 {
-		return 0, lossPct, errors.New("all direct probes failed")
-	}
-
-	medianRTT := calculateMedian(rtts)
-	return roundTo(medianRTT, 1), roundTo(lossPct, 1), nil
-}
-
-// probeTCPGateway measures real microsecond round-trip TCP connect latency to a target host.
-func probeTCPGateway(ctx context.Context, hostPort string, samples int) ([]float64, error) {
-	if samples <= 0 {
-		samples = 3
-	}
-	var rtts []float64
-probeLoop:
-	for i := 0; i < samples; i++ {
-		select {
-		case <-ctx.Done():
-			break probeLoop
-		default:
-		}
-		t0 := time.Now()
-		d := net.Dialer{Timeout: 1200 * time.Millisecond}
-		conn, err := d.DialContext(ctx, "tcp", hostPort)
-		if err != nil {
-			continue
-		}
-		dur := float64(time.Since(t0).Microseconds()) / 1000.0
-		_ = conn.Close()
-		rtts = append(rtts, dur)
-		time.Sleep(20 * time.Millisecond)
-	}
-	if len(rtts) == 0 {
-		return nil, errors.New("fallback gateway probe timed out")
-	}
-	return rtts, nil
 }

@@ -2,7 +2,9 @@ package profiles
 
 import (
 	"net/netip"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -101,15 +103,39 @@ func TestEmbeddedDefaultsFallback(t *testing.T) {
 		t.Errorf("expected at least 10 embedded games, got %d", len(catalog.Games))
 	}
 
-	// Ethify does not operate public relays. Shipping catalog entries that
-	// point at dead or third-party infrastructure makes the UI claim nodes are
-	// available when they are not, so the embedded catalog must stay empty.
-	if len(catalog.Relays) != 0 {
-		t.Errorf("embedded catalog must not bundle relay nodes, got %d: %+v", len(catalog.Relays), catalog.Relays)
-	}
 	// Verify Valorant exists in embedded
 	val, ok := mgr.FindGameByID("valorant")
 	if !ok || val.Name != "Valorant" {
 		t.Errorf("expected Valorant in embedded catalog, got %+v", val)
+	}
+}
+
+func TestLegacyRelayCatalogPreservesGames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	legacy := `{"schemaVersion":1,"games":[{"id":"legacy-game","name":"Legacy Game","category":"FPS","processNames":["legacy.exe"],"regions":[]}],"relays":[{"id":"old-relay","name":"Old relay","location":"Test","endpoint":"192.0.2.1:51820"}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager, err := NewManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if game, ok := manager.FindGameByID("legacy-game"); !ok || game.Name != "Legacy Game" {
+		t.Fatalf("legacy game was not loaded: game=%+v found=%v", game, ok)
+	}
+	if err := manager.AddGame(GameDefinition{ID: "new-game", Name: "New Game"}); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), `"relays"`) {
+		t.Fatalf("removed relay catalog was written back: %s", saved)
+	}
+	if !strings.Contains(string(saved), `"legacy-game"`) || !strings.Contains(string(saved), `"new-game"`) {
+		t.Fatalf("game profiles were not preserved on save: %s", saved)
 	}
 }

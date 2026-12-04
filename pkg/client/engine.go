@@ -17,6 +17,7 @@ import (
 
 	"github.com/aa13244296-ux/ethify/pkg/profiles"
 	"github.com/aa13244296-ux/ethify/pkg/protocol"
+	"github.com/aa13244296-ux/ethify/pkg/relaytypes"
 )
 
 // TunnelState represents the operational status of the tunnel.
@@ -501,12 +502,12 @@ func (e *Engine) maybeRefreshStandby(ctx context.Context, prober *Prober, active
 		return
 	}
 
-	allRelays := e.profileMgr.Catalog().Relays
+	allRelays := e.profileMgr.Relays()
 	if len(allRelays) <= 1 {
 		return
 	}
 
-	candidates := make([]profiles.RelayEndpoint, 0, 3)
+	candidates := make([]relaytypes.Endpoint, 0, 3)
 	for _, relay := range allRelays {
 		if relay.ID == activeRelayID || relay.Endpoint == activeEndpoint {
 			continue
@@ -895,7 +896,7 @@ func (e *Engine) ConnectWithNetworks(relayEndpoint string, psk []byte, gameID, r
 
 	var relayID, relayName string
 	if e.profileMgr != nil {
-		for _, r := range e.profileMgr.Catalog().Relays {
+		for _, r := range e.profileMgr.Relays() {
 			if r.Endpoint == relayEndpoint {
 				relayID = r.ID
 				relayName = r.Name
@@ -1528,7 +1529,7 @@ func (e *Engine) loopFailoverMonitor(ctx context.Context) {
 				continue
 			}
 
-			allRelays := e.profileMgr.Catalog().Relays
+			allRelays := e.profileMgr.Relays()
 			if len(allRelays) <= 1 {
 				continue
 			}
@@ -1549,7 +1550,7 @@ func (e *Engine) loopFailoverMonitor(ctx context.Context) {
 					}
 				}
 
-				var candidates []profiles.RelayEndpoint
+				var candidates []relaytypes.Endpoint
 				// Prefer relays in same continent
 				for _, r := range allRelays {
 					if (r.ID != activeRelayID && r.Endpoint != activeEndpoint) && r.Continent == currContinent {
@@ -1628,7 +1629,7 @@ func (e *Engine) ExecuteSeamlessHandover(candidate *ProbeResult, reason string) 
 	// 2. Find candidate PSK
 	var candPSK string
 	if e.profileMgr != nil {
-		for _, r := range e.profileMgr.Catalog().Relays {
+		for _, r := range e.profileMgr.Relays() {
 			if r.Endpoint == candidate.Endpoint || r.ID == candidate.RelayID {
 				candPSK = r.PSK
 				break

@@ -16,11 +16,8 @@ import (
 type UserConfig struct {
 	Nickname          string                        `json:"nickname"`
 	LastSelectedGame  string                        `json:"lastSelectedGame"`
-	LastSelectedRelay string                        `json:"lastSelectedRelay"`
 	CustomGames       []profiles.GameDefinition     `json:"customGames"`
-	CustomRelays      []profiles.RelayEndpoint      `json:"customRelays"`
 	Tweaks            map[string]bool               `json:"tweaks"`
-	RecentRelays      []string                      `json:"recentRelays,omitempty"`
 	GameServers       map[string][]GameServerRecord `json:"gameServers,omitempty"`
 	AdapterRateCaps   map[int]uint64                `json:"adapterRateCaps,omitempty"`
 	DownloadDirectory string                        `json:"downloadDirectory,omitempty"`
@@ -68,7 +65,6 @@ func NewConfigStore(customPath string) *ConfigStore {
 		config: UserConfig{
 			Nickname:        "Gamer",
 			CustomGames:     make([]profiles.GameDefinition, 0),
-			CustomRelays:    make([]profiles.RelayEndpoint, 0),
 			AdapterRateCaps: make(map[int]uint64),
 			Tweaks: map[string]bool{
 				"tcpNoDelay":    true,
@@ -196,57 +192,11 @@ func (cs *ConfigStore) AddCustomGame(game profiles.GameDefinition) {
 	_ = cs.Save()
 }
 
-// AddCustomRelay adds a custom relay node and persists to disk.
-func (cs *ConfigStore) AddCustomRelay(relay profiles.RelayEndpoint) {
-	cs.mu.Lock()
-	found := false
-	for i, r := range cs.config.CustomRelays {
-		if r.ID == relay.ID {
-			cs.config.CustomRelays[i] = relay
-			found = true
-			break
-		}
-	}
-	if !found {
-		cs.config.CustomRelays = append(cs.config.CustomRelays, relay)
-	}
-	cs.mu.Unlock()
-	_ = cs.Save()
-}
-
-// AddRecentRelay remembers the last few relays the user connected through,
-// most recent first (max 3), for quick re-selection like the node-history
-// lists in GearUP and Mudfish.
-func (cs *ConfigStore) AddRecentRelay(endpoint string) {
-	endpoint = strings.TrimSpace(endpoint)
-	if endpoint == "" {
-		return
-	}
-
-	cs.mu.Lock()
-	recent := make([]string, 0, 4)
-	recent = append(recent, endpoint)
-	for _, existing := range cs.config.RecentRelays {
-		if len(recent) >= 3 {
-			break
-		}
-		if !strings.EqualFold(existing, endpoint) {
-			recent = append(recent, existing)
-		}
-	}
-	cs.config.RecentRelays = recent
-	cs.mu.Unlock()
-	_ = cs.Save()
-}
-
-// SetSelections persists the last selected game and relay ids.
-func (cs *ConfigStore) SetSelections(gameID, relayID string) {
+// SetSelections persists the last selected game id.
+func (cs *ConfigStore) SetSelections(gameID string) {
 	cs.mu.Lock()
 	if gameID != "" {
 		cs.config.LastSelectedGame = gameID
-	}
-	if relayID != "" {
-		cs.config.LastSelectedRelay = relayID
 	}
 	cs.mu.Unlock()
 	_ = cs.Save()

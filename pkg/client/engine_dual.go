@@ -137,7 +137,7 @@ func (e *Engine) relayPSKForEndpoint(endpoint string) ([]byte, bool) {
 	if e.profileMgr == nil {
 		return nil, false
 	}
-	for _, relay := range e.profileMgr.Catalog().Relays {
+	for _, relay := range e.profileMgr.Relays() {
 		if relay.Endpoint == endpoint {
 			if relay.PSK == "" {
 				return nil, false

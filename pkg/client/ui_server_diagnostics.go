@@ -165,7 +165,7 @@ func (u *UIServer) handleDiagnosticsImport(w http.ResponseWriter, r *http.Reques
 	}
 
 	if snap.Config.LastSelectedGame != "" {
-		u.configStore.SetSelections(snap.Config.LastSelectedGame, "")
+		u.configStore.SetSelections(snap.Config.LastSelectedGame)
 		result.Applied = append(result.Applied, "last selections")
 	}
 

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/aa13244296-ux/ethify/pkg/relaytypes"
 )
 
 //go:embed embedded/profiles.json
@@ -17,11 +19,17 @@ var defaultProfilesJSON []byte
 //go:embed embedded/relays.json
 var defaultRelaysJSON []byte
 
-// Manager manages game profiles and relay catalogs.
+// Manager manages game profiles.
 type Manager struct {
 	mu      sync.RWMutex
 	catalog ProfileCatalog
+	relays  []relaytypes.Endpoint
 	path    string
+}
+
+type profileFile struct {
+	ProfileCatalog
+	Relays []relaytypes.Endpoint `json:"relays"`
 }
 
 // NewManager loads the profile catalog from a file or falls back to the embedded default catalog.
@@ -33,7 +41,10 @@ func NewManager(filePath string) (*Manager, error) {
 	loadedFromDisk := false
 	if filePath != "" {
 		if data, err := os.ReadFile(filePath); err == nil {
-			if err := json.Unmarshal(data, &m.catalog); err == nil {
+			var file profileFile
+			if err := json.Unmarshal(data, &file); err == nil {
+				m.catalog = file.ProfileCatalog
+				m.relays = file.Relays
 				loadedFromDisk = true
 			}
 		}
@@ -45,29 +56,18 @@ func NewManager(filePath string) (*Manager, error) {
 			m.catalog = ProfileCatalog{
 				SchemaVersion: 1,
 				Games:         []GameDefinition{},
-				Relays:        []RelayEndpoint{},
 			}
 		}
 	}
 
-	// If catalog has no relays, attempt to load from sibling relays.json on disk
-	if len(m.catalog.Relays) == 0 && filePath != "" {
+	if len(m.relays) == 0 && filePath != "" {
 		relaysPath := filepath.Join(filepath.Dir(filePath), "relays.json")
-		if rData, err := os.ReadFile(relaysPath); err == nil {
-			var relays []RelayEndpoint
-			if err := json.Unmarshal(rData, &relays); err == nil {
-				m.catalog.Relays = relays
-			}
+		if data, err := os.ReadFile(relaysPath); err == nil {
+			_ = json.Unmarshal(data, &m.relays)
 		}
 	}
-
-	// If still no relays, populate with the embedded default relay catalog.
-	// It is intentionally empty: Ethify does not bundle public relay nodes.
-	if len(m.catalog.Relays) == 0 && len(defaultRelaysJSON) > 0 {
-		var relays []RelayEndpoint
-		if err := json.Unmarshal(defaultRelaysJSON, &relays); err == nil {
-			m.catalog.Relays = relays
-		}
+	if len(m.relays) == 0 && len(defaultRelaysJSON) > 0 {
+		_ = json.Unmarshal(defaultRelaysJSON, &m.relays)
 	}
 
 	return m, nil
@@ -78,6 +78,12 @@ func (m *Manager) Catalog() ProfileCatalog {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.catalog
+}
+
+func (m *Manager) Relays() []relaytypes.Endpoint {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]relaytypes.Endpoint(nil), m.relays...)
 }
 
 func (m *Manager) findGameByIDLocked(id string) (*GameDefinition, bool) {
@@ -155,19 +161,17 @@ func (m *Manager) AddGame(game GameDefinition) error {
 	return m.saveLocked()
 }
 
-// AddRelay adds a relay server.
-func (m *Manager) AddRelay(relay RelayEndpoint) error {
+func (m *Manager) AddRelay(relay relaytypes.Endpoint) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for i, existing := range m.catalog.Relays {
+	for i, existing := range m.relays {
 		if strings.EqualFold(existing.ID, relay.ID) {
-			m.catalog.Relays[i] = relay
+			m.relays[i] = relay
 			return m.saveLocked()
 		}
 	}
-
-	m.catalog.Relays = append(m.catalog.Relays, relay)
+	m.relays = append(m.relays, relay)
 	return m.saveLocked()
 }
 
