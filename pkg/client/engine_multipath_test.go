@@ -35,6 +35,44 @@ func TestMultipathHealthDetectsStaleAdapter(t *testing.T) {
 	}
 }
 
+func TestPruneMultipathPathsKeepsFresh(t *testing.T) {
+	stale := &multipathPathHealth{}
+	stale.lastAuthenticatedPacket.Store(time.Now().Add(-11 * time.Second).UnixNano())
+	fresh := &multipathPathHealth{}
+	fresh.lastAuthenticatedPacket.Store(time.Now().UnixNano())
+
+	staleConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = staleConn.Close() })
+
+	stalePath := multipathPath{
+		conn:      staleConn,
+		localAddr: netip.MustParseAddr("127.0.0.1"),
+		health:    stale,
+		relayAddr: netip.MustParseAddrPort("127.0.0.1:9"),
+	}
+	freshPath := multipathPath{
+		localAddr: netip.MustParseAddr("127.0.0.2"),
+		health:    fresh,
+	}
+	engine := &Engine{
+		multipath: &multipathState{
+			paths: []multipathPath{stalePath, freshPath},
+		},
+	}
+
+	removed := engine.pruneMultipathPaths(time.Now())
+	if len(removed) != 1 || removed[0].localAddr != stalePath.localAddr {
+		t.Fatalf("removed paths = %+v, want only stale path", removed)
+	}
+	paths, _, active := engine.multipathSnapshot()
+	if !active || len(paths) != 1 || paths[0].localAddr != freshPath.localAddr {
+		t.Fatalf("remaining paths = %+v, want fresh alternative path only", paths)
+	}
+}
+
 func TestValidateMultipathAddresses(t *testing.T) {
 	tests := []struct {
 		name      string

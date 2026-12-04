@@ -131,6 +131,58 @@ func TestDownloadManagerDiscardOptionallyDeletesCompletedFile(t *testing.T) {
 	}
 }
 
+func TestDownloadManagerDiscardClosesPausedPartialFileBeforeRemoving(t *testing.T) {
+	root := t.TempDir()
+	manager := NewDownloadManager(root)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
+
+	id := "0123456789abcdef"
+	finalPath := filepath.Join(root, "paused.bin")
+	partPath := finalPath + "." + id + ".part"
+	resumePath := filepath.Join(manager.resumeDir, id+".json")
+	if err := os.WriteFile(partPath, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	partFile, err := os.OpenFile(partPath, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &downloadTask{
+		id:         id,
+		name:       filepath.Base(finalPath),
+		state:      "paused",
+		file:       partFile,
+		partPath:   partPath,
+		final:      finalPath,
+		resumePath: resumePath,
+	}
+	if err := writeResumeState(resumePath, map[string]string{"id": id}); err != nil {
+		_ = partFile.Close()
+		t.Fatal(err)
+	}
+	manager.tasks[id] = task
+	manager.reserved[finalPath] = struct{}{}
+
+	if err := manager.Discard(id); err != nil {
+		t.Fatalf("discard paused download with an open partial file: %v", err)
+	}
+	if _, err := partFile.Stat(); err == nil {
+		t.Fatal("partial file handle remains open after discard")
+	}
+	for _, path := range []string{partPath, resumePath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("discarded file %q still exists, stat error = %v", path, err)
+		}
+	}
+	if _, ok := manager.tasks[id]; ok {
+		t.Fatal("discarded download remains in the manager")
+	}
+}
+
 func TestTorrentManagerMovePausedDataAndPersistLocation(t *testing.T) {
 	root := t.TempDir()
 	manager := NewTorrentManager(root)

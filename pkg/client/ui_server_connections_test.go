@@ -40,7 +40,7 @@ func (r *testLocalRouter) Status() localRouterStatus { return r.status }
 func (r *testLocalRouter) Close() error              { return r.Disable() }
 
 func TestGameConnectionsEndpointShape(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/game-connections", nil)
@@ -89,7 +89,7 @@ func TestPeerRoutingToggleEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create engine: %v", err)
 	}
-	server := NewUIServer(engine, nil, "")
+	server := newTestUIServer(t, engine, nil, "")
 	handler := server.setupRoutes()
 
 	for _, want := range []bool{true, false} {
@@ -115,7 +115,7 @@ func TestPeerRoutingToggleEndpoint(t *testing.T) {
 }
 
 func TestPeerRoutingToggleRequiresEngine(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/peer-routing/toggle", bytes.NewReader([]byte(`{"enabled":true}`)))
@@ -132,7 +132,7 @@ func TestFullTunnelToggleEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create engine: %v", err)
 	}
-	server := NewUIServer(engine, nil, "")
+	server := newTestUIServer(t, engine, nil, "")
 	handler := server.setupRoutes()
 
 	for _, want := range []bool{true, false} {
@@ -166,7 +166,7 @@ func TestFullTunnelToggleEndpoint(t *testing.T) {
 }
 
 func TestLocalRouterToggleEndpoint(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	router := &testLocalRouter{status: localRouterStatus{Available: true, Elevated: true}}
 	server.localRouter = router
 	handler := server.setupRoutes()
@@ -191,7 +191,7 @@ func TestLocalRouterToggleEndpoint(t *testing.T) {
 
 func TestLocalRouterToggleReturnsActivationFailure(t *testing.T) {
 	const reason = "Administrator permission is required to create or open the Wintun adapter"
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	server.localRouter = &testLocalRouter{
 		status: localRouterStatus{Available: true, Elevated: false},
 		err:    errors.New(reason),
@@ -215,7 +215,7 @@ func TestLocalRouterToggleReturnsActivationFailure(t *testing.T) {
 }
 
 func TestConnectRejectsActiveLocalRouter(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	server.localRouter = &testLocalRouter{status: localRouterStatus{Active: true, Available: true}}
 	handler := server.setupRoutes()
 	body, _ := json.Marshal(map[string]string{
@@ -231,7 +231,7 @@ func TestConnectRejectsActiveLocalRouter(t *testing.T) {
 }
 
 func TestLocalRouterRateLimitEndpointPersistsCapAndRemovesItAtZero(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	server.configStore = NewConfigStore(filepath.Join(t.TempDir(), "user_config.json"))
 	router := &testLocalRouter{status: localRouterStatus{Available: true}}
 	server.localRouter = router
@@ -271,7 +271,7 @@ func TestLocalRouterRateLimitEndpointPersistsCapAndRemovesItAtZero(t *testing.T)
 }
 
 func TestLocalRouterRateLimitEndpointValidatesInput(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	server.localRouter = &testLocalRouter{status: localRouterStatus{Available: true}}
 	handler := server.setupRoutes()
 	for _, body := range []string{

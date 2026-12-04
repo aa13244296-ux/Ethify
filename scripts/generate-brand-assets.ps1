@@ -10,80 +10,33 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 
-public static class EthifyBrandAssets
+public static class SplixoBrandAssets
 {
-    private static Color Cyan = Color.FromArgb(78, 227, 214);
-    private static Color Green = Color.FromArgb(112, 239, 177);
     private static Color Navy = Color.FromArgb(10, 18, 30);
 
-    public static void Generate(string directory)
+    public static void Generate(string directory, string logoPath)
     {
         Directory.CreateDirectory(directory);
-        using (Bitmap logo = DrawLogo(512))
+        File.Copy(logoPath, Path.Combine(directory, "logo.png"), true);
+        File.Copy(logoPath, Path.Combine(directory, "logo_clean.png"), true);
+        string webAssets = Path.Combine(Path.GetDirectoryName(directory), "web", "assets");
+        Directory.CreateDirectory(webAssets);
+        File.Copy(logoPath, Path.Combine(webAssets, "logo.png"), true);
+        using (Bitmap logo = new Bitmap(logoPath))
         {
-            logo.Save(Path.Combine(directory, "logo.png"), ImageFormat.Png);
-            logo.Save(Path.Combine(directory, "logo_clean.png"), ImageFormat.Png);
-            using (Bitmap jpg = new Bitmap(512, 512, PixelFormat.Format24bppRgb))
+            using (Bitmap jpg = new Bitmap(logo.Width, logo.Height, PixelFormat.Format24bppRgb))
             using (Graphics graphics = Graphics.FromImage(jpg))
             {
                 graphics.Clear(Navy);
-                graphics.DrawImage(logo, 0, 0, 512, 512);
+                graphics.DrawImage(logo, 0, 0, logo.Width, logo.Height);
                 jpg.Save(Path.Combine(directory, "logo.jpg"), ImageFormat.Jpeg);
             }
+            DrawBanner(Path.Combine(directory, "banner.jpg"), logo);
+            WriteIcon(Path.Combine(directory, "icon.ico"), logo);
         }
-        DrawBanner(Path.Combine(directory, "banner.jpg"));
-        WriteIcon(Path.Combine(directory, "icon.ico"));
     }
 
-    private static Bitmap DrawLogo(int size)
-    {
-        Bitmap bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb);
-        using (Graphics graphics = Graphics.FromImage(bitmap))
-        {
-            Prepare(graphics, size);
-            graphics.Clear(Color.Transparent);
-            DrawMark(graphics, size / 64f);
-        }
-        return bitmap;
-    }
-
-    private static void DrawMark(Graphics graphics, float scale)
-    {
-        graphics.ScaleTransform(scale, scale);
-        using (GraphicsPath tile = RoundedRectangle(3, 3, 58, 58, 16))
-        using (LinearGradientBrush tileBrush = new LinearGradientBrush(
-            new RectangleF(3, 3, 58, 58), Color.FromArgb(21, 43, 57), Navy, 45f))
-        {
-            graphics.FillPath(tileBrush, tile);
-            using (Pen border = new Pen(Color.FromArgb(65, 103, 116), 1.4f))
-                graphics.DrawPath(border, tile);
-        }
-
-        using (GraphicsPath glyph = new GraphicsPath())
-        {
-            glyph.StartFigure();
-            glyph.AddLine(47, 14, 25, 14);
-            glyph.AddLine(25, 14, 13, 26);
-            glyph.AddLine(13, 26, 13, 38);
-            glyph.AddLine(13, 38, 25, 50);
-            glyph.AddLine(25, 50, 47, 50);
-            glyph.StartFigure();
-            glyph.AddLine(14, 32, 40, 32);
-            using (LinearGradientBrush gradient = new LinearGradientBrush(
-                new RectangleF(13, 14, 34, 36), Cyan, Green, 0f))
-            using (Pen stroke = new Pen(gradient, 5.2f))
-            {
-                stroke.StartCap = LineCap.Round;
-                stroke.EndCap = LineCap.Round;
-                stroke.LineJoin = LineJoin.Round;
-                graphics.DrawPath(stroke, glyph);
-            }
-        }
-        using (SolidBrush node = new SolidBrush(Green))
-            graphics.FillEllipse(node, 36.2f, 28.2f, 7.6f, 7.6f);
-    }
-
-    private static void DrawBanner(string path)
+    private static void DrawBanner(string path, Image logo)
     {
         using (Bitmap bitmap = new Bitmap(1600, 500, PixelFormat.Format24bppRgb))
         using (Graphics graphics = Graphics.FromImage(bitmap))
@@ -94,23 +47,22 @@ public static class EthifyBrandAssets
                 new Rectangle(0, 0, 1600, 500), Color.FromArgb(17, 34, 51), Navy, 0f))
                 graphics.FillRectangle(background, 0, 0, 1600, 500);
 
-            using (Bitmap mark = DrawLogo(400))
-                graphics.DrawImage(mark, 86, 50, 400, 400);
+            graphics.DrawImage(logo, 86, 50, 400, 400);
 
             using (Font title = new Font("Segoe UI", 72, FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font subtitle = new Font("Segoe UI", 24, FontStyle.Regular, GraphicsUnit.Pixel))
             using (LinearGradientBrush wordmark = new LinearGradientBrush(
-                new Point(560, 165), new Point(1120, 165), Color.White, Cyan))
+                new Point(560, 165), new Point(1120, 165), Color.White, Color.FromArgb(112, 145, 255)))
             using (SolidBrush subtext = new SolidBrush(Color.FromArgb(172, 190, 204)))
             {
-                graphics.DrawString("ETHIFY", title, wordmark, 560, 135);
-                graphics.DrawString("WI-FI + ETHERNET. ONE SMARTER CONNECTION.", subtitle, subtext, 568, 235);
+                graphics.DrawString("SPLIXO", title, wordmark, 560, 135);
+                graphics.DrawString("MULTI-ADAPTER DOWNLOADS. CLEAR NETWORK CONTROL.", subtitle, subtext, 568, 235);
             }
             bitmap.Save(path, ImageFormat.Jpeg);
         }
     }
 
-    private static void WriteIcon(string path)
+    private static void WriteIcon(string path, Image logo)
     {
         int[] sizes = new int[] { 16, 24, 32, 48, 64, 128, 256 };
         byte[][] images = new byte[sizes.Length][];
@@ -122,7 +74,7 @@ public static class EthifyBrandAssets
             {
                 Prepare(graphics, sizes[i]);
                 graphics.Clear(Color.Transparent);
-                DrawMark(graphics, sizes[i] / 64f);
+                graphics.DrawImage(logo, 0, 0, sizes[i], sizes[i]);
                 bitmap.Save(stream, ImageFormat.Png);
                 images[i] = stream.ToArray();
             }
@@ -161,20 +113,13 @@ public static class EthifyBrandAssets
         graphics.CompositingQuality = CompositingQuality.HighQuality;
     }
 
-    private static GraphicsPath RoundedRectangle(float x, float y, float width, float height, float radius)
-    {
-        GraphicsPath path = new GraphicsPath();
-        float diameter = radius * 2;
-        path.AddArc(x, y, diameter, diameter, 180, 90);
-        path.AddArc(x + width - diameter, y, diameter, diameter, 270, 90);
-        path.AddArc(x + width - diameter, y + height - diameter, diameter, diameter, 0, 90);
-        path.AddArc(x, y + height - diameter, diameter, diameter, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 }
 '@
 
 Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing
-[EthifyBrandAssets]::Generate($AssetDir)
-Write-Host "Generated Ethify logo, banner, and Windows icon in $AssetDir"
+$LogoPath = Join-Path $RepoRoot "ui_source\public\assets\logo.png"
+if (-not (Test-Path $LogoPath)) {
+    throw "The supplied Splixo logo was not found at $LogoPath"
+}
+[SplixoBrandAssets]::Generate($AssetDir, $LogoPath)
+Write-Host "Generated Splixo artwork and Windows icon from $LogoPath"

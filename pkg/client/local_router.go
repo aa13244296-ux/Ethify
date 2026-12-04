@@ -33,9 +33,22 @@ type localRouterAdapterLoad struct {
 
 const localRouterEgressLimit = 512
 
+func minimumLocalRouterMTU(networks []DownloadNetwork) int {
+	mtu := 1500
+	for _, network := range networks {
+		if network.MTU >= 576 && network.MTU < mtu {
+			mtu = network.MTU
+		}
+	}
+	if mtu < 576 {
+		return 576
+	}
+	return mtu
+}
+
 func validateLocalRouterNetworks(networks []DownloadNetwork) error {
-	if len(networks) < 2 {
-		return errors.New("connect at least two active IPv4 adapters before enabling the local router")
+	if len(networks) == 0 {
+		return errors.New("connect at least one active IPv4 adapter before enabling the local router")
 	}
 	return nil
 }

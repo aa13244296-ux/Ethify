@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,16 +117,57 @@ func TestTorrentManagerValidatesSourceAndNetworkCount(t *testing.T) {
 	}
 }
 
+func TestAddTorrentSourceForwardsBrowserHeaders(t *testing.T) {
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	var validHeaders bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		validHeaders = r.Header.Get("Cookie") == "session=valid" &&
+			r.Header.Get("Referer") == "https://example.test/page" &&
+			r.Header.Get("Authorization") == "Bearer short-lived-token" &&
+			r.Header.Get("User-Agent") == "Splixo browser test"
+		if !validHeaders {
+			http.Error(w, "missing browser headers", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("not torrent metadata"))
+	}))
+	defer server.Close()
+	headers, err := validateDownloadHeaders(map[string]string{
+		"Cookie":        "session=valid",
+		"Referer":       "https://example.test/page",
+		"Authorization": "Bearer short-lived-token",
+		"User-Agent":    "Splixo browser test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = addTorrentSource(context.Background(), nil, server.URL+"/protected.torrent",
+		DownloadNetwork{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}, headers)
+	if !validHeaders {
+		t.Fatal("torrent metadata request omitted or altered browser headers")
+	}
+	if err == nil || !strings.Contains(err.Error(), "parse torrent metadata") {
+		t.Fatalf("addTorrentSource error = %v, want metadata parse error after authenticated fetch", err)
+	}
+}
+
 func TestTorrentManagerRestoresPausedTaskAndDiscardsResumeData(t *testing.T) {
 	directory := t.TempDir()
 	manager := NewTorrentManager(directory)
 	id := "resume-test"
+	headers, err := validateDownloadHeaders(map[string]string{
+		"Authorization": "Bearer resume-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	task := &torrentTask{
 		id:           id,
 		name:         "Saved torrent",
 		source:       "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
 		resumePath:   filepath.Join(manager.resumeDir, id+".json"),
 		metainfoPath: filepath.Join(manager.resumeDir, id+".torrent"),
+		headers:      headers,
 	}
 	if err := task.persistRecord(); err != nil {
 		t.Fatalf("persist torrent resume record: %v", err)
@@ -142,6 +185,9 @@ func TestTorrentManagerRestoresPausedTaskAndDiscardsResumeData(t *testing.T) {
 	snapshots := manager.List()
 	if len(snapshots) != 1 || snapshots[0].ID != id || snapshots[0].State != "paused" || !snapshots[0].CanResume {
 		t.Fatalf("recovered torrents = %+v, want paused resumable torrent", snapshots)
+	}
+	if manager.tasks[id].headers.Get("Authorization") != "Bearer resume-token" {
+		t.Fatal("torrent resume did not restore the forwarded Authorization header")
 	}
 	if err := manager.Discard(id); err != nil {
 		t.Fatalf("discard recovered torrent: %v", err)

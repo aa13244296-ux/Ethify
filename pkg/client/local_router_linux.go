@@ -462,13 +462,13 @@ func installLinuxRouterPolicy(interfaceName string) error {
 func removeLinuxRouterPolicy() error {
 	var errs []error
 	if err := removeLinuxRouterRule(linuxRouterMainRule, "lookup "+strconv.Itoa(linuxRouterTable)); err != nil {
-		errs = append(errs, fmt.Errorf("remove Ethify policy rule: %w", err))
+		errs = append(errs, fmt.Errorf("remove Splixo policy rule: %w", err))
 	}
 	if err := removeLinuxRouterRule(linuxRouterMarkRule, fmt.Sprintf("fwmark 0x%x", linuxRouterMark)); err != nil {
-		errs = append(errs, fmt.Errorf("remove Ethify mark rule: %w", err))
+		errs = append(errs, fmt.Errorf("remove Splixo mark rule: %w", err))
 	}
 	if err := runLinuxIP("-4", "route", "flush", "table", strconv.Itoa(linuxRouterTable)); err != nil {
-		errs = append(errs, fmt.Errorf("flush Ethify routing table: %w", err))
+		errs = append(errs, fmt.Errorf("flush Splixo routing table: %w", err))
 	}
 	return errors.Join(errs...)
 }
@@ -523,30 +523,30 @@ func cleanupStaleLinuxRouterState() error {
 	}
 	routeOutput, err := runLinuxIPOutput("-4", "route", "show", "table", strconv.Itoa(linuxRouterTable))
 	if err != nil {
-		return fmt.Errorf("inspect Ethify routing table: %w", err)
+		return fmt.Errorf("inspect Splixo routing table: %w", err)
 	}
 	for _, route := range strings.Split(strings.TrimSpace(routeOutput), "\n") {
 		if route != "" && route != "default dev "+linuxRouterInterface &&
 			!strings.HasPrefix(route, "default dev "+linuxRouterInterface+" ") {
-			return fmt.Errorf("routing table %d contains a route not owned by Ethify: %s", linuxRouterTable, route)
+			return fmt.Errorf("routing table %d contains a route not owned by Splixo: %s", linuxRouterTable, route)
 		}
 	}
 	if len(seen) > 0 {
 		if _, ok := seen[linuxRouterMainRule]; ok {
 			if err := removeLinuxRouterRule(linuxRouterMainRule, "lookup "+strconv.Itoa(linuxRouterTable)); err != nil {
-				return fmt.Errorf("remove stale Ethify policy rule: %w", err)
+				return fmt.Errorf("remove stale Splixo policy rule: %w", err)
 			}
 		}
 		if _, ok := seen[linuxRouterMarkRule]; ok {
 			if err := removeLinuxRouterRule(linuxRouterMarkRule, fmt.Sprintf("fwmark 0x%x", linuxRouterMark)); err != nil {
-				return fmt.Errorf("remove stale Ethify mark rule: %w", err)
+				return fmt.Errorf("remove stale Splixo mark rule: %w", err)
 			}
 		}
 		if err := runLinuxIP("-4", "route", "flush", "table", strconv.Itoa(linuxRouterTable)); err != nil {
-			return fmt.Errorf("remove stale Ethify route: %w", err)
+			return fmt.Errorf("remove stale Splixo route: %w", err)
 		}
 	} else if err := runLinuxIP("-4", "route", "flush", "table", strconv.Itoa(linuxRouterTable)); err != nil {
-		return fmt.Errorf("remove stale Ethify route: %w", err)
+		return fmt.Errorf("remove stale Splixo route: %w", err)
 	}
 	return nil
 }

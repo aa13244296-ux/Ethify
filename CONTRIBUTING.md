@@ -1,4 +1,4 @@
-# 🤝 Ethify Contributor & Maintainer Guide 🚀
+# 🤝 Splixo Contributor & Maintainer Guide 🚀
 
 > **Comprehensive Developer Handbook for Adding Games, Mapping Server Networks, and Submitting Code**  
 > 🔗 [Back to Project README.md](README.md) | [Architecture Overview](docs/ARCHITECTURE.md) | [Game Profiles Guide](docs/PROFILES.md) | [Legal Disclaimer](docs/DISCLAIMER.md)
@@ -24,7 +24,7 @@
 
 ## 🎯 1. Welcome & Core Engineering Invariants 💡
 
-Thank you for contributing to **Ethify**! Whether you are an open-source contributor adding your favorite competitive shooter or a core maintainer expanding global relay clusters, this guide provides the exact procedures to follow.
+Thank you for contributing to **Splixo**! Whether you are an open-source contributor adding your favorite competitive shooter or a core maintainer expanding global relay clusters, this guide provides the exact procedures to follow.
 
 ### 🛡️ Non-Negotiable Invariants:
 1. **Zero Memory Tampering**: We **never** read, write, or detour game process memory (`ReadProcessMemory`, `WriteProcessMemory`, DLL injection).
@@ -37,7 +37,7 @@ Thank you for contributing to **Ethify**! Whether you are an open-source contrib
 
 ## 🎮 2. Step-by-Step: How to Add a New Game 🏆
 
-Adding a new game to Ethify is simple and requires **no low-level driver programming**. You only need to discover the game's server destination CIDRs and update `configs/profiles.json`; the dashboard renders new catalog entries automatically, with cover art optional.
+Adding a new game profile to Splixo is simple and requires **no low-level driver programming**. You only need to discover the game's server destination CIDRs and update `configs/profiles.json`; the dashboard renders new catalog entries automatically, with cover art optional.
 
 ```text
   ┌─────────────────────────┐
@@ -175,7 +175,7 @@ Open [`configs/profiles.json`](configs/profiles.json) and append your new game e
 ### 🎨 Step 2.5: Optional Cover Art in the React Dashboard 🖌️
 
 Profiles need **no UI change**: a game that exists only in the catalog is rendered with the
-Ethify fallback art. If you want a cover image:
+Splixo fallback art. If you want a cover image:
 
 1. Add the image to [`web/assets/games/`](web/assets/games/) (JPG/PNG, roughly 16:9).
 2. In [`ui_source/src/App.tsx`](ui_source/src/App.tsx), extend the `OFFICIAL_GAMES` entry
@@ -211,7 +211,7 @@ Open `http://127.0.0.1:18889` in your browser. Verify that your game card appear
 
 ## 🌐 3. Relay Nodes Are Local, Not Committed 🛰️
 
-Ethify does **not** ship or accept community relay entries. Dead or third-party endpoints
+Splixo does **not** ship or accept community relay entries. Dead or third-party endpoints
 made the dashboard claim nodes were available when they were not, so `configs/profiles.json`
 and `pkg/profiles/embedded/relays.json` stay empty and a test fails if a bundled node ever
 comes back.
@@ -280,9 +280,9 @@ docs(contributing): clarify Wireshark CIDR capture instructions
 
 ## ⚖️ 6. Nominative Fair Use & Legal Compliance 📜
 
-Ethify is committed to total legal transparency and intellectual property respect:
+Splixo is committed to total legal transparency and intellectual property respect:
 
-1. **Nominative Fair Use**: All game titles, trademarks, and logos are referenced strictly to identify destination game executables and server routing clusters. Ethify is an independent project not affiliated with or endorsed by any game publisher.
+1. **Nominative Fair Use**: All game titles, trademarks, and logos are referenced strictly to identify destination game executables and server routing clusters. Splixo is an independent project not affiliated with or endorsed by any game publisher.
 2. **Anti-Cheat Non-Tampering**: Under no circumstances will PRs containing process injection, DLL detouring, memory scraping, or packet payload mutation be accepted.
 3. **No Closed-Source Bloat**: All contributions must be 100% open-source under the [MIT License](LICENSE).
 

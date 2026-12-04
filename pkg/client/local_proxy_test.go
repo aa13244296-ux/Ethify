@@ -30,7 +30,7 @@ func TestLocalProxyBalancesHTTPConnectionsAcrossAdapters(t *testing.T) {
 	if err := proxy.startNetworks(testProxyNetworks(t), "127.0.0.1:0", "127.0.0.1:0"); err != nil {
 		t.Fatalf("start proxy: %v", err)
 	}
-	defer proxy.Stop()
+	t.Cleanup(proxy.Stop)
 	status := proxy.Snapshot()
 
 	proxyURL, err := url.Parse("http://" + status.HTTPAddress)
@@ -93,18 +93,23 @@ func TestLocalProxySOCKS5Connect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var handlers sync.WaitGroup
+	acceptDone := make(chan struct{})
 	t.Cleanup(func() {
-		if err := target.Close(); err != nil {
-			t.Errorf("close target server: %v", err)
-		}
+		_ = target.Close()
+		<-acceptDone
+		handlers.Wait()
 	})
 	go func() {
+		defer close(acceptDone)
 		for {
 			conn, err := target.Accept()
 			if err != nil {
 				return
 			}
+			handlers.Add(1)
 			go func() {
+				defer handlers.Done()
 				defer func() {
 					if err := conn.Close(); err != nil {
 						t.Errorf("close accepted target connection: %v", err)

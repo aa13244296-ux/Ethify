@@ -77,6 +77,7 @@ type torrentTask struct {
 	metainfoPath   string
 	metainfoSaved  bool
 	networks       []string
+	headers        http.Header
 	client         *torrent.Client
 	torrent        *torrent.Torrent
 	cancel         context.CancelFunc
@@ -97,11 +98,14 @@ func NewTorrentManager(outputDir string) *TorrentManager {
 	if outputDir == "" {
 		outputDir = defaultDownloadDirectory()
 	}
+	guardFilesystemPath(outputDir)
+	resumeDir := filepath.Join(resumeStateDirectory(outputDir), "torrents")
+	guardFilesystemPath(resumeDir)
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := &TorrentManager{
 		tasks:     make(map[string]*torrentTask),
 		outputDir: outputDir,
-		resumeDir: filepath.Join(resumeStateDirectory(outputDir), "torrents"),
+		resumeDir: resumeDir,
 		ctx:       ctx,
 		cancel:    cancel,
 	}
@@ -111,15 +115,48 @@ func NewTorrentManager(outputDir string) *TorrentManager {
 	return manager
 }
 
+func (m *TorrentManager) SetOutputDirectory(outputDir string) error {
+	outputDir = strings.TrimSpace(outputDir)
+	if outputDir == "" {
+		return errors.New("choose a torrent download folder")
+	}
+	outputDir, err := filepath.Abs(outputDir)
+	if err != nil {
+		return fmt.Errorf("resolve torrent download folder: %w", err)
+	}
+	guardFilesystemPath(outputDir)
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return fmt.Errorf("create torrent download folder: %w", err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("torrent manager is closed")
+	}
+	m.outputDir = filepath.Clean(outputDir)
+	return nil
+}
+
 func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndices []int) (TorrentSnapshot, error) {
+	return m.StartWithHeaders(ctx, source, interfaceIndices, nil)
+}
+
+func (m *TorrentManager) StartWithHeaders(ctx context.Context, source string, interfaceIndices []int, rawHeaders map[string]string) (TorrentSnapshot, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return TorrentSnapshot{}, errors.New("torrent manager is closed")
 	}
+	outputDir := m.outputDir
+	resumeDir := m.resumeDir
 	m.wg.Add(1)
 	m.mu.Unlock()
 	defer m.wg.Done()
+	headers, err := validateDownloadHeaders(rawHeaders)
+	if err != nil {
+		return TorrentSnapshot{}, err
+	}
 	source = strings.TrimSpace(source)
 	if strings.HasPrefix(strings.ToLower(source), "file:") {
 		if _, err := localTorrentPath(source); err != nil {
@@ -135,11 +172,11 @@ func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndi
 	if err != nil {
 		return TorrentSnapshot{}, err
 	}
-	if err := os.MkdirAll(m.outputDir, 0755); err != nil {
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return TorrentSnapshot{}, fmt.Errorf("create torrent download folder: %w", err)
 	}
 
-	client, err := newBoundTorrentClient(networks, m.outputDir)
+	client, err := newBoundTorrentClient(networks, outputDir)
 	if err != nil {
 		return TorrentSnapshot{}, err
 	}
@@ -151,7 +188,7 @@ func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndi
 	}()
 	metadataCtx, cancelMetadata := context.WithTimeout(requestCtx, 30*time.Second)
 	defer cancelMetadata()
-	torrentHandle, err := addTorrentSource(metadataCtx, client, source, networks[0])
+	torrentHandle, err := addTorrentSource(metadataCtx, client, source, networks[0], headers)
 	if err != nil {
 		return TorrentSnapshot{}, errors.Join(err, closeTorrentClient(client))
 	}
@@ -167,9 +204,10 @@ func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndi
 		addedAt:      time.Now(),
 		state:        "metadata",
 		source:       source,
-		outputDir:    m.outputDir,
-		resumePath:   filepath.Join(m.resumeDir, id+".json"),
-		metainfoPath: filepath.Join(m.resumeDir, id+".torrent"),
+		outputDir:    outputDir,
+		resumePath:   filepath.Join(resumeDir, id+".json"),
+		metainfoPath: filepath.Join(resumeDir, id+".torrent"),
+		headers:      headers.Clone(),
 		client:       client,
 		torrent:      torrentHandle,
 		cancel:       cancel,
@@ -240,7 +278,7 @@ func resolveTorrentNetworks(interfaceIndices []int) ([]DownloadNetwork, error) {
 	return selected, nil
 }
 
-func addTorrentSource(ctx context.Context, client *torrent.Client, source string, network DownloadNetwork) (*torrent.Torrent, error) {
+func addTorrentSource(ctx context.Context, client *torrent.Client, source string, network DownloadNetwork, headers http.Header) (*torrent.Torrent, error) {
 	if strings.HasPrefix(strings.ToLower(source), "magnet:") {
 		handle, err := client.AddMagnet(source)
 		if err != nil {
@@ -273,7 +311,7 @@ func addTorrentSource(ctx context.Context, client *torrent.Client, source string
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("User-Agent", "Ethifi/1.0")
+	setDownloadRequestHeaders(request, headers)
 	response, err := httpClient.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("fetch torrent metadata: %w", err)

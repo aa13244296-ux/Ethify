@@ -5,10 +5,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -18,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/gen2brain/beeep"
 	"github.com/getlantern/systray"
@@ -34,6 +37,8 @@ type DesktopBridge struct {
 	httpAddress  string
 	quitting     atomic.Bool
 }
+
+const splixoSingleInstanceID = "org.splixo.desktop"
 
 func (b *DesktopBridge) runtimeContext() context.Context {
 	if b.ctxReady != nil {
@@ -67,22 +72,34 @@ func (b *DesktopBridge) RestartAsAdministrator() error {
 	if err := restartAsAdministrator(executable, b.httpAddress); err != nil {
 		return err
 	}
-	request, err := http.NewRequest(http.MethodPost, b.dashboardURL+"/api/shutdown", nil)
-	if err != nil {
+	if err := requestDashboardShutdown(b.dashboardURL, &http.Client{Timeout: 5 * time.Second}); err != nil {
 		return err
-	}
-	request.Header.Set("X-Ethify-Request", "1")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return err
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("request existing Ethify instance to shut down: %s", response.Status)
 	}
 	b.quitting.Store(true)
 	wailsruntime.Quit(b.runtimeContext())
 	return nil
+}
+
+func requestDashboardShutdown(dashboardURL string, client *http.Client) error {
+	for _, header := range []string{"X-Splixo-Request", "X-Ethify-Request"} {
+		request, err := http.NewRequest(http.MethodPost, strings.TrimRight(dashboardURL, "/")+"/api/shutdown", nil)
+		if err != nil {
+			return err
+		}
+		request.Header.Set(header, "1")
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		_ = response.Body.Close()
+		if response.StatusCode == http.StatusOK {
+			return nil
+		}
+		if response.StatusCode != http.StatusForbidden || header == "X-Ethify-Request" {
+			return fmt.Errorf("request existing Splixo instance to shut down: %s", response.Status)
+		}
+	}
+	return fmt.Errorf("request existing Splixo instance to shut down: forbidden")
 }
 
 func (b *DesktopBridge) PickDirectory() (string, error) {
@@ -103,29 +120,116 @@ func (b *DesktopBridge) Notify(title, message string) error {
 	return beeep.Notify(title, message, nil)
 }
 
-func openDesktopWindow(dashboardURL string, skipSingleInstance bool, shutdownSignals ...<-chan os.Signal) {
+func (b *DesktopBridge) localRouterActive() (bool, error) {
+	request, err := http.NewRequest(http.MethodGet, b.dashboardURL+"/api/local-router", nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("read Master Router status: %s", response.Status)
+	}
+	var status struct {
+		Active bool `json:"active"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		return false, fmt.Errorf("decode Master Router status: %w", err)
+	}
+	return status.Active, nil
+}
+
+func (b *DesktopBridge) setLocalRouterActive(enabled bool) (bool, error) {
+	body := strings.NewReader(fmt.Sprintf(`{"enabled":%t}`, enabled))
+	request, err := http.NewRequest(http.MethodPost, b.dashboardURL+"/api/local-router", body)
+	if err != nil {
+		return false, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("change Master Router state: %s", response.Status)
+	}
+	var status struct {
+		Active bool `json:"active"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		return false, fmt.Errorf("decode Master Router status: %w", err)
+	}
+	return status.Active, nil
+}
+
+func routerMenuTitle(active bool) string {
+	if active {
+		return "Turn Master Router Off"
+	}
+	return "Turn Master Router On"
+}
+
+func dashboardProxyErrorHandler(w http.ResponseWriter, request *http.Request, err error) {
+	log.Printf("[Desktop] Dashboard request %s failed: %v", request.URL.Path, err)
+	if request.URL.Path == "/" || request.URL.Path == "/index.html" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if _, writeErr := io.WriteString(w, `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="1"><title>Starting Splixo</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#dfe8f2;font:14px "Segoe UI",sans-serif}main{text-align:center}p{color:#93a2b5}</style></head>
+<body><main><strong>Splixo is starting…</strong><p>Connecting to the local dashboard. This page will retry automatically.</p></main></body></html>`); writeErr != nil {
+			log.Printf("[Desktop] Could not write dashboard startup page: %v", writeErr)
+		}
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	if encodeErr := json.NewEncoder(w).Encode(map[string]string{
+		"error": fmt.Sprintf("Dashboard request to %s failed: %v", request.URL.Path, err),
+	}); encodeErr != nil {
+		log.Printf("[Desktop] Could not write dashboard proxy error for %s: %v", request.URL.Path, encodeErr)
+	}
+}
+
+func openDesktopWindow(dashboardURL string, skipSingleInstance bool, initialTaskbarAction string, shutdownSignals ...<-chan os.Signal) {
 	target, err := url.Parse(dashboardURL)
 	if err != nil {
 		log.Printf("[Desktop] Invalid dashboard URL: %v", err)
 		return
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
-		log.Printf("[Desktop] Dashboard request failed: %v", err)
-		w.WriteHeader(502)
-	}
+	proxy.ErrorHandler = dashboardProxyErrorHandler
 
 	bridge := &DesktopBridge{
 		ctxReady:     make(chan struct{}),
 		dashboardURL: strings.TrimRight(target.String(), "/"),
 		httpAddress:  target.Host,
 	}
+	if err := setSplixoAppUserModelID(); err != nil {
+		log.Printf("[Taskbar] Could not set application ID: %v", err)
+	}
+	if err := setPinnedTaskbarShortcutAppID(); err != nil {
+		log.Printf("[Taskbar] Could not associate the pinned shortcut: %v", err)
+	}
 	var singleInstanceLock *options.SingleInstanceLock
 	if !skipSingleInstance {
 		singleInstanceLock = &options.SingleInstanceLock{
-			UniqueId: "org.ethify.desktop",
+			UniqueId: splixoSingleInstanceID,
 			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
+				action := normalizeTaskbarAction(taskbarActionFromArgs(data.Args))
 				go func() {
+					if action != "" {
+						bridge.runTaskbarAction(action)
+						return
+					}
 					ctx := bridge.runtimeContext()
 					wailsruntime.WindowShow(ctx)
 					if source := transferSourceArgument(data.Args); source != "" {
@@ -138,7 +242,7 @@ func openDesktopWindow(dashboardURL string, skipSingleInstance bool, shutdownSig
 		}
 	}
 	err = wails.Run(&options.App{
-		Title:              "Ethify",
+		Title:              "Splixo",
 		Width:              1280,
 		Height:             820,
 		MinWidth:           840,
@@ -153,6 +257,10 @@ func openDesktopWindow(dashboardURL string, skipSingleInstance bool, shutdownSig
 			bridge.ctx = ctx
 			close(bridge.ctxReady)
 			startTray(bridge)
+			startTaskbarJumpList(bridge)
+			if action := normalizeTaskbarAction(initialTaskbarAction); action != "" {
+				go bridge.runTaskbarAction(action)
+			}
 			if len(shutdownSignals) > 0 && shutdownSignals[0] != nil {
 				go func() {
 					select {
@@ -179,34 +287,96 @@ func openDesktopWindow(dashboardURL string, skipSingleInstance bool, shutdownSig
 	}
 }
 
-func startTray(bridge *DesktopBridge) {
-	systray.Register(func() {
-		systray.SetIcon(trayIcon())
-		systray.SetTitle("Ethify")
-		systray.SetTooltip("Ethify download manager")
-		openItem := systray.AddMenuItem("Open Ethify", "Show the Ethify window")
-		systray.AddSeparator()
-		resumeItem := systray.AddMenuItem("Resume All", "Resume paused transfers")
-		pauseItem := systray.AddMenuItem("Pause All", "Pause active transfers")
-		systray.AddSeparator()
-		quitItem := systray.AddMenuItem("Quit", "Close Ethify")
-		go func() {
-			for {
-				select {
-				case <-openItem.ClickedCh:
-					wailsruntime.WindowShow(bridge.runtimeContext())
-				case <-resumeItem.ClickedCh:
-					ctx := bridge.runtimeContext()
-					wailsruntime.EventsEmit(ctx, "ethify:tray-action", "resume-all")
-					wailsruntime.WindowShow(ctx)
-				case <-pauseItem.ClickedCh:
-					wailsruntime.EventsEmit(bridge.runtimeContext(), "ethify:tray-action", "pause-all")
-				case <-quitItem.ClickedCh:
-					bridge.Quit()
-				}
+func taskbarActionFromArgs(args []string) string {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--taskbar-action=") {
+			return normalizeTaskbarAction(strings.TrimPrefix(arg, "--taskbar-action="))
+		}
+		if arg == "--taskbar-action" && i+1 < len(args) {
+			return normalizeTaskbarAction(args[i+1])
+		}
+	}
+	return ""
+}
+
+func (b *DesktopBridge) runTaskbarAction(action string) {
+	ctx := b.runtimeContext()
+	switch normalizeTaskbarAction(action) {
+	case taskbarActionOpen:
+		wailsruntime.WindowShow(ctx)
+	case taskbarActionClose:
+		b.Quit()
+	case taskbarActionRouterToggle:
+		active, err := b.localRouterActive()
+		if err == nil {
+			active, err = b.setLocalRouterActive(!active)
+		}
+		if err != nil {
+			log.Printf("[Taskbar] Could not toggle Master Router: %v", err)
+			if notifyErr := b.Notify("Splixo", "Could not change Master Router state: "+err.Error()); notifyErr != nil {
+				log.Printf("[Taskbar] Could not show notification: %v", notifyErr)
 			}
-		}()
-	}, func() {})
+			return
+		}
+		refreshTaskbarJumpList(active)
+	}
+}
+
+func startTray(bridge *DesktopBridge) {
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		systray.Run(func() {
+			systray.SetIcon(trayIcon())
+			systray.SetTitle("Splixo")
+			systray.SetTooltip("Splixo download manager")
+			openItem := systray.AddMenuItem("Open Splixo", "Show the Splixo window")
+			closeItem := systray.AddMenuItem("Close Splixo", "Close Splixo")
+			active, err := bridge.localRouterActive()
+			if err != nil {
+				log.Printf("[Tray] Could not read Master Router status: %v", err)
+			}
+			routerItem := systray.AddMenuItem(routerMenuTitle(active), "Turn the Master Router on or off")
+			systray.AddSeparator()
+			resumeItem := systray.AddMenuItem("Resume All", "Resume paused transfers")
+			pauseItem := systray.AddMenuItem("Pause All", "Pause active transfers")
+			go func() {
+				for {
+					select {
+					case <-openItem.ClickedCh:
+						wailsruntime.WindowShow(bridge.runtimeContext())
+					case <-closeItem.ClickedCh:
+						bridge.Quit()
+					case <-routerItem.ClickedCh:
+						active, err := bridge.localRouterActive()
+						if err != nil {
+							log.Printf("[Tray] Could not read Master Router status: %v", err)
+							if notifyErr := bridge.Notify("Splixo", "Could not read Master Router status: "+err.Error()); notifyErr != nil {
+								log.Printf("[Tray] Could not show notification: %v", notifyErr)
+							}
+							continue
+						}
+						active, err = bridge.setLocalRouterActive(!active)
+						if err != nil {
+							log.Printf("[Tray] Could not change Master Router state: %v", err)
+							if notifyErr := bridge.Notify("Splixo", "Could not change Master Router state: "+err.Error()); notifyErr != nil {
+								log.Printf("[Tray] Could not show notification: %v", notifyErr)
+							}
+							continue
+						}
+						routerItem.SetTitle(routerMenuTitle(active))
+						refreshTaskbarJumpList(active)
+					case <-resumeItem.ClickedCh:
+						ctx := bridge.runtimeContext()
+						wailsruntime.EventsEmit(ctx, "ethify:tray-action", "resume-all")
+						wailsruntime.WindowShow(ctx)
+					case <-pauseItem.ClickedCh:
+						wailsruntime.EventsEmit(bridge.runtimeContext(), "ethify:tray-action", "pause-all")
+					}
+				}
+			}()
+		}, func() {})
+	}()
 }
 
 func trayIcon() []byte {

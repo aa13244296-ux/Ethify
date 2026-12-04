@@ -26,7 +26,7 @@ func runAsAdministrator(executable, parameters string) error {
 	}
 	file, err := windows.UTF16PtrFromString(executable)
 	if err != nil {
-		return fmt.Errorf("prepare Ethify executable path: %w", err)
+		return fmt.Errorf("prepare Splixo executable path: %w", err)
 	}
 	arguments, err := windows.UTF16PtrFromString(parameters)
 	if err != nil {
@@ -45,7 +45,7 @@ func runAsAdministrator(executable, parameters string) error {
 		1,
 	)
 	if result <= 32 {
-		return fmt.Errorf("could not launch elevated Ethify task (ShellExecuteW error %d)", result)
+		return fmt.Errorf("could not launch elevated Splixo task (ShellExecuteW error %d)", result)
 	}
 	return nil
 }

@@ -14,16 +14,53 @@ import (
 )
 
 type torrentResumeRecord struct {
-	Version   int       `json:"version"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Source    string    `json:"source"`
-	OutputDir string    `json:"outputDir,omitempty"`
-	AddedAt   time.Time `json:"addedAt,omitempty"`
+	Version   int               `json:"version"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Source    string            `json:"source"`
+	OutputDir string            `json:"outputDir,omitempty"`
+	AddedAt   time.Time         `json:"addedAt,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+}
+
+func (m *TorrentManager) autoResumePaused(ctx context.Context) {
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.tasks))
+	for id, task := range m.tasks {
+		task.mu.Lock()
+		paused := task.state == "paused" || task.state == "failed"
+		task.mu.Unlock()
+		if paused {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.RUnlock()
+	if len(ids) == 0 {
+		return
+	}
+	networks, err := ListDownloadNetworks()
+	if err != nil || len(networks) == 0 {
+		return
+	}
+	interfaceIndices := make([]int, 0, len(networks))
+	for _, network := range networks {
+		interfaceIndices = append(interfaceIndices, network.InterfaceIndex)
+	}
+	for _, id := range ids {
+		if _, err := m.Resume(ctx, id, interfaceIndices); err != nil {
+			continue
+		}
+	}
 }
 
 func (task *torrentTask) persistRecord() error {
 	task.mu.Lock()
+	headers := make(map[string]string)
+	for _, name := range []string{"Cookie", "User-Agent", "Referer", "Authorization"} {
+		if value := task.headers.Get(name); value != "" {
+			headers[name] = value
+		}
+	}
 	record := torrentResumeRecord{
 		Version:   1,
 		ID:        task.id,
@@ -31,6 +68,7 @@ func (task *torrentTask) persistRecord() error {
 		Source:    task.source,
 		OutputDir: task.outputDir,
 		AddedAt:   task.addedAt,
+		Headers:   headers,
 	}
 	path := task.resumePath
 	task.mu.Unlock()
@@ -111,6 +149,11 @@ func (m *TorrentManager) restore() error {
 			failures = append(failures, fmt.Errorf("%s: invalid torrent download directory", entry.Name()))
 			continue
 		}
+		headers, err := validateDownloadHeaders(record.Headers)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: invalid torrent request headers: %w", entry.Name(), err))
+			continue
+		}
 		task := &torrentTask{
 			id:           record.ID,
 			name:         record.Name,
@@ -120,6 +163,7 @@ func (m *TorrentManager) restore() error {
 			outputDir:    filepath.Clean(record.OutputDir),
 			resumePath:   path,
 			metainfoPath: filepath.Join(m.resumeDir, record.ID+".torrent"),
+			headers:      headers,
 		}
 		if task.addedAt.IsZero() {
 			info, err := os.Stat(path)
@@ -204,7 +248,7 @@ func (m *TorrentManager) Resume(ctx context.Context, id string, interfaceIndices
 		}
 	} else if os.IsNotExist(err) {
 		metadataCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		handle, err = addTorrentSource(metadataCtx, client, source, networks[0])
+		handle, err = addTorrentSource(metadataCtx, client, source, networks[0], task.headers)
 		cancel()
 		if err != nil {
 			return fail(errors.Join(err, closeTorrentClient(client)))

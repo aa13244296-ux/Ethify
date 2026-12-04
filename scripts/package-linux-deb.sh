@@ -45,7 +45,7 @@ cat > "$PACKAGE_DIR/usr/share/applications/ethify-torrent.desktop" <<'EOF'
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Ethify Torrent
+Name=Splixo Torrent
 Exec=/usr/bin/ethify-client %U
 Icon=network-wireless
 Terminal=false
@@ -75,10 +75,10 @@ Architecture: amd64
 Depends: xdg-utils
 Maintainer: A2L <aa13244296-ux@users.noreply.github.com>
 Description: Multi-adapter download and network manager
- Ethify can bind separate download connections to selected physical network
+ Splixo can bind separate download connections to selected physical network
  adapters. The system-wide Wintun router is available on Windows only.
 EOF
 
 mkdir -p "$OUTPUT_DIR"
-dpkg-deb --build --root-owner-group "$PACKAGE_DIR" "$OUTPUT_DIR/ethify_${VERSION}_amd64.deb"
-echo "Built $OUTPUT_DIR/ethify_${VERSION}_amd64.deb"
+dpkg-deb --build --root-owner-group "$PACKAGE_DIR" "$OUTPUT_DIR/splixo_${VERSION}_amd64.deb"
+echo "Built $OUTPUT_DIR/splixo_${VERSION}_amd64.deb"

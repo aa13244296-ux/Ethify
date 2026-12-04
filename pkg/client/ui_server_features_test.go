@@ -9,7 +9,7 @@ import (
 )
 
 func TestSquadSignalingEndpoints(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	// 1. Create Room
@@ -122,7 +122,7 @@ func TestSquadSignalingEndpoints(t *testing.T) {
 }
 
 func TestSystemInfoElevation(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest("GET", "/api/system-info", nil)

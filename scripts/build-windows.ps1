@@ -2,11 +2,12 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Version = "1.2.0"
-$OutputDir = Join-Path $RepoRoot "dist\Ethify-$Version-windows-x64"
+$OutputDir = Join-Path $RepoRoot "dist\Splixo-$Version-windows-x64"
+$LegacyOutputDir = Join-Path $RepoRoot "dist\Ethify-$Version-windows-x64"
 $StageDir = Join-Path $RepoRoot "dist\win-stage"
 $PortableStageDir = Join-Path $RepoRoot "dist\portable-stage"
 $InstallerOutputDir = Join-Path $RepoRoot "dist\installers"
-$OutputExe = Join-Path $OutputDir "Ethify.exe"
+$OutputExe = Join-Path $OutputDir "Splixo.exe"
 $OutputNativeHostExe = Join-Path $OutputDir "EthifyNativeHost.exe"
 $ResourceOutput = Join-Path $RepoRoot "cmd\ethify-client\resource.syso"
 $Icon = Join-Path $RepoRoot "assets\icon.ico"
@@ -36,6 +37,21 @@ if (-not $Iscc) {
 if (-not (Test-Path $Icon)) {
     throw "Application icon not found: $Icon"
 }
+foreach ($directory in @($LegacyOutputDir, $OutputDir)) {
+    if (-not (Test-Path $directory)) {
+        continue
+    }
+    $runningProcesses = Get-CimInstance Win32_Process | Where-Object {
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase)) -or
+        ($_.CommandLine -and $_.CommandLine.IndexOf($directory, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    }
+    if ($runningProcesses) {
+        throw "Close the app process before replacing its build folder: $directory"
+    }
+    if ($directory -eq $LegacyOutputDir) {
+        Remove-Item -LiteralPath $directory -Recurse -Force
+    }
+}
 & $Rsrc "-arch" "amd64" "-ico" $Icon "-manifest" $Manifest "-o" $ResourceOutput
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to compile Windows resources."
@@ -43,17 +59,18 @@ if ($LASTEXITCODE -ne 0) {
 
 Push-Location $RepoRoot
 try {
+    Remove-Item -LiteralPath $OutputDir -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
     $env:CGO_ENABLED = "0"
     go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o $OutputExe ./cmd/ethify-client
     if ($LASTEXITCODE -ne 0) {
-        throw "Ethify build failed."
+        throw "Splixo build failed."
     }
     go build -tags production -trimpath "-ldflags=-s -w -X main.version=$Version" -o $OutputNativeHostExe ./cmd/ethify-client
     if ($LASTEXITCODE -ne 0) {
-        throw "Ethify Native Messaging host build failed."
+        throw "Splixo Native Messaging host build failed."
     }
 
     Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $OutputDir "README.txt") -Force
@@ -70,13 +87,13 @@ try {
     if (Test-Path $PortableStageDir) {
         Remove-Item $PortableStageDir -Recurse -Force
     }
-    $PortableRoot = Join-Path $PortableStageDir (Split-Path $OutputDir -Leaf)
+    $PortableRoot = Join-Path $PortableStageDir "Splixo-$Version-windows-x64"
     New-Item -ItemType Directory -Path $PortableRoot -Force | Out-Null
-    foreach ($name in @("Ethify.exe", "EthifyNativeHost.exe", "README.txt", "LICENSE", "icon.ico", "wintun.dll", "configs", "browser-extension")) {
+    foreach ($name in @("Splixo.exe", "EthifyNativeHost.exe", "README.txt", "LICENSE", "icon.ico", "wintun.dll", "configs", "browser-extension")) {
         Copy-Item (Join-Path $OutputDir $name) $PortableRoot -Recurse -Force
     }
 
-    $Zip = Join-Path $RepoRoot "dist\Ethify-$Version-windows-x64.zip"
+    $Zip = Join-Path $RepoRoot "dist\Splixo-$Version-windows-x64.zip"
     if (Test-Path $Zip) {
         Remove-Item $Zip -Force
     }
@@ -94,7 +111,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup installer build failed."
     }
-    $Installer = Join-Path $InstallerOutputDir "Ethify-$Version-windows-x64-setup.exe"
+    $Installer = Join-Path $InstallerOutputDir "Splixo-$Version-windows-x64-setup.exe"
 }
 finally {
     Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
@@ -107,3 +124,6 @@ Write-Host "Built: $OutputExe"
 Write-Host "Package: $Zip"
 Write-Host "Installer: $Installer"
 Write-Host "SHA256: $Hash"
+Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $PortableStageDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $OutputDir -Recurse -Force -ErrorAction SilentlyContinue

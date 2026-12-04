@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/aa13244296-ux/ethify/pkg/client"
 	"github.com/aa13244296-ux/ethify/pkg/profiles"
+	"github.com/gen2brain/beeep"
 )
 
 var (
@@ -23,6 +25,15 @@ var (
 )
 
 func main() {
+	if hasArgument(os.Args[1:], "--cleanup-routes") {
+		if err := client.CleanupStaleLocalRouterRoutes(); err != nil {
+			fmt.Fprintf(os.Stderr, "Local-router route cleanup failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Local-router route cleanup completed.")
+		return
+	}
+
 	if hasArgument(os.Args[1:], "--firewall-setup") {
 		if err := client.InstallWindowsFirewallRules(); err != nil {
 			showFirewallSetupError(err.Error())
@@ -45,10 +56,11 @@ func main() {
 	profileFlag := flag.String("profiles", "", "Path to profiles.json")
 	httpFlag := flag.String("http", "127.0.0.1:18889", "HTTP address for Web UI Dashboard")
 	noBrowserFlag := flag.Bool("no-browser", false, "Do not auto-open browser on startup")
-	daemonFlag := flag.Bool("daemon", false, "Run Ethify in the background")
-	daemonShortFlag := flag.Bool("d", false, "Run Ethify in the background (alias for -daemon)")
+	daemonFlag := flag.Bool("daemon", false, "Run Splixo in the background")
+	daemonShortFlag := flag.Bool("d", false, "Run Splixo in the background (alias for -daemon)")
 	restartAsAdminFlag := flag.Bool("restart-as-admin", false, "Restart after the current instance exits for Windows elevation")
 	serviceModeFlag := flag.Bool("service", false, "Run a dedicated local service without attaching to an existing instance")
+	taskbarActionFlag := flag.String("taskbar-action", "", "Run a Splixo taskbar action")
 
 	// Direct CLI connection flags
 	connectFlag := flag.Bool("connect", false, "Directly initiate tunnel from CLI")
@@ -61,14 +73,15 @@ func main() {
 
 	flag.Parse()
 	transferSource := transferSourceArgument(flag.Args())
+	taskbarAction := normalizeTaskbarAction(*taskbarActionFlag)
 
 	if *versionFlag {
-		fmt.Printf("Ethify v%s\n", version)
+		fmt.Printf("Splixo v%s\n", version)
 		return
 	}
 	if *restartAsAdminFlag {
 		if err := waitForExistingInstanceShutdown(*httpFlag); err != nil {
-			log.Fatalf("Elevated restart could not take over the existing Ethify instance: %v", err)
+			log.Fatalf("Elevated restart could not take over the existing Splixo instance: %v", err)
 		}
 	}
 
@@ -91,26 +104,44 @@ func main() {
 		if err := cmd.Start(); err != nil {
 			log.Fatalf("Failed to start daemon: %v", err)
 		}
-		fmt.Printf("Ethify started in background (PID: %d)\n", cmd.Process.Pid)
+		fmt.Printf("Splixo started in background (PID: %d)\n", cmd.Process.Pid)
 		return
 	}
 
-	// Reuse a running service on any Ethify dashboard port, preferring elevated instances.
+	// Reuse a running service on any Splixo dashboard port, preferring elevated instances.
 	if !*connectFlag && !*restartAsAdminFlag && !*serviceModeFlag {
 		checkClient := &http.Client{Timeout: 400 * time.Millisecond}
 		if serviceURL := findExistingEthifyDashboard(checkClient); serviceURL != "" {
 			address := strings.TrimPrefix(serviceURL, "http://")
-			log.Printf("[Ethify] Instance already running on %s. Opening dashboard...", serviceURL)
+			if err := writeEthifyServiceAddress(address); err != nil {
+				log.Printf("[Splixo] Could not update active service address: %v", err)
+			}
+			log.Printf("[Splixo] Reusing running service on %s.", serviceURL)
 			if transferSource != "" {
 				if err := forwardTorrentSource(address, transferSource); err != nil {
-					log.Printf("[Ethify] Could not open torrent: %v", err)
+					log.Printf("[Splixo] Could not open torrent: %v", err)
 				}
 			}
-			if !*noBrowserFlag {
-				openDesktopWindow(serviceURL, false)
+			if taskbarAction == taskbarActionRouterToggle {
+				active, err := toggleExistingLocalRouter(serviceURL, &http.Client{Timeout: 30 * time.Second})
+				if err != nil {
+					log.Printf("[Taskbar] Could not toggle Master Router: %v", err)
+					if notifyErr := beeep.Notify("Splixo", "Could not change Master Router state: "+err.Error(), nil); notifyErr != nil {
+						log.Printf("[Taskbar] Could not show notification: %v", notifyErr)
+					}
+				} else {
+					refreshTaskbarJumpList(active)
+				}
+				return
+			}
+			if !*noBrowserFlag || taskbarAction != "" {
+				openDesktopWindow(serviceURL, false, taskbarAction)
 			}
 			return
 		}
+	}
+	if taskbarAction == taskbarActionClose {
+		return
 	}
 
 	// Locate profiles.json
@@ -190,7 +221,7 @@ func main() {
 
 	serverErr := make(chan error, 1)
 	if err := writeEthifyServiceAddress(*httpFlag); err != nil {
-		log.Printf("[Ethify] Could not save local service address: %v", err)
+		log.Printf("[Splixo] Could not save local service address: %v", err)
 	}
 	go func() {
 		serverErr <- uiServer.Start(*httpFlag)
@@ -198,8 +229,13 @@ func main() {
 
 	serverStopped := false
 	if !*noBrowserFlag {
-		time.Sleep(800 * time.Millisecond)
-		openDesktopWindow(fmt.Sprintf("http://%s", *httpFlag), *restartAsAdminFlag, sigChan)
+		dashboardURL := fmt.Sprintf("http://%s", *httpFlag)
+		if err := waitForDashboardReady(dashboardURL, 20*time.Second); err != nil {
+			log.Printf("[Desktop] Dashboard did not become ready: %v", err)
+			serverStopped = true
+		} else {
+			openDesktopWindow(dashboardURL, *restartAsAdminFlag, taskbarAction, sigChan)
+		}
 	} else {
 		select {
 		case sig := <-sigChan:
@@ -227,7 +263,7 @@ func main() {
 		}
 	}
 	log.Printf("==================================================")
-	log.Printf("  Ethify v%s", version)
+	log.Printf("  Splixo v%s", version)
 	log.Printf("  Dashboard: http://%s", *httpFlag)
 	log.Printf("  [Notice] Educational & network research use only.")
 	log.Printf("==================================================")
@@ -243,6 +279,70 @@ func hasArgument(args []string, target string) bool {
 	return false
 }
 
+const (
+	taskbarActionOpen         = "open"
+	taskbarActionClose        = "close"
+	taskbarActionRouterToggle = "router-toggle"
+)
+
+func normalizeTaskbarAction(action string) string {
+	switch action {
+	case taskbarActionOpen, taskbarActionClose, taskbarActionRouterToggle:
+		return action
+	default:
+		return ""
+	}
+}
+
+func toggleExistingLocalRouter(serviceURL string, httpClient *http.Client) (bool, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	baseURL := strings.TrimRight(serviceURL, "/")
+	readRequest, err := http.NewRequest(http.MethodGet, baseURL+"/api/local-router", nil)
+	if err != nil {
+		return false, fmt.Errorf("create Master Router status request: %w", err)
+	}
+	readResponse, err := httpClient.Do(readRequest)
+	if err != nil {
+		return false, fmt.Errorf("read Master Router status: %w", err)
+	}
+	if readResponse.StatusCode != http.StatusOK {
+		_ = readResponse.Body.Close()
+		return false, fmt.Errorf("read Master Router status: %s", readResponse.Status)
+	}
+	var current struct {
+		Active bool `json:"active"`
+	}
+	if err := json.NewDecoder(readResponse.Body).Decode(&current); err != nil {
+		_ = readResponse.Body.Close()
+		return false, fmt.Errorf("decode Master Router status: %w", err)
+	}
+	_ = readResponse.Body.Close()
+
+	body := strings.NewReader(fmt.Sprintf(`{"enabled":%t}`, !current.Active))
+	toggleRequest, err := http.NewRequest(http.MethodPost, baseURL+"/api/local-router", body)
+	if err != nil {
+		return false, fmt.Errorf("create Master Router toggle request: %w", err)
+	}
+	toggleRequest.Header.Set("Content-Type", "application/json")
+	toggleResponse, err := httpClient.Do(toggleRequest)
+	if err != nil {
+		return false, fmt.Errorf("change Master Router state: %w", err)
+	}
+	defer toggleResponse.Body.Close()
+	if toggleResponse.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("change Master Router state: %s", toggleResponse.Status)
+	}
+	var result struct {
+		Active bool `json:"active"`
+	}
+	if err := json.NewDecoder(toggleResponse.Body).Decode(&result); err != nil {
+		return false, fmt.Errorf("decode Master Router status: %w", err)
+	}
+	return result.Active, nil
+}
+
 func waitForExistingInstanceShutdown(address string) error {
 	client := &http.Client{Timeout: 400 * time.Millisecond}
 	deadline := time.Now().Add(30 * time.Second)
@@ -255,4 +355,37 @@ func waitForExistingInstanceShutdown(address string) error {
 		time.Sleep(150 * time.Millisecond)
 	}
 	return fmt.Errorf("the existing instance did not release %s", address)
+}
+
+func waitForDashboardReady(dashboardURL string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	client := &http.Client{Timeout: time.Second}
+	endpoint := strings.TrimRight(dashboardURL, "/") + "/api/status"
+	var lastErr error
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return fmt.Errorf("create dashboard readiness request: %w", err)
+		}
+		response, err := client.Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
+			}
+			lastErr = fmt.Errorf("dashboard returned %s", response.Status)
+		} else {
+			lastErr = err
+		}
+
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("dashboard at %s did not become ready: %w", dashboardURL, lastErr)
+		case <-timer.C:
+		}
+	}
 }

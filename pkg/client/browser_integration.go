@@ -111,11 +111,11 @@ func buildBrowserNativeHostManifest(executable, extensionID string) ([]byte, err
 	}
 	absoluteExecutable, err := filepath.Abs(executable)
 	if err != nil {
-		return nil, fmt.Errorf("resolve Ethify executable path: %w", err)
+		return nil, fmt.Errorf("resolve Splixo executable path: %w", err)
 	}
 	manifest := browserNativeHostManifest{
 		Name:        browserNativeHostName,
-		Description: "Starts the local Ethify download service for its browser extension",
+		Description: "Starts the local Splixo download service for its browser extension",
 		Path:        absoluteExecutable,
 		Type:        "stdio",
 	}
@@ -194,7 +194,7 @@ func (u *UIServer) handleBrowserIntegrationHeartbeat(w http.ResponseWriter, r *h
 		return
 	}
 	if !browserNativeHostExtensionRegistered(origin.Host) {
-		writeJSONError(w, http.StatusForbidden, "this extension ID is not registered with Ethify")
+		writeJSONError(w, http.StatusForbidden, "this extension ID is not registered with Splixo")
 		return
 	}
 	u.browserIntegrationMu.Lock()

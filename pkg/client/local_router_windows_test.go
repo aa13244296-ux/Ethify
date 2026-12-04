@@ -49,6 +49,90 @@ func TestAdapterDispatcherConcurrentSelectionAndReservations(t *testing.T) {
 	wg.Wait()
 }
 
+func TestAdapterDispatcherAddsNewAdapterWithoutRestart(t *testing.T) {
+	networks := []DownloadNetwork{{InterfaceIndex: 6, Name: "Ethernet"}}
+	dispatcher := &adapterDispatcher{
+		networks:        append([]DownloadNetwork(nil), networks...),
+		excludedIfIndex: 45,
+		dialSlots:       make(chan struct{}, localRouterDialLimit),
+		listNetworks: func() ([]DownloadNetwork, error) {
+			return append([]DownloadNetwork(nil), networks...), nil
+		},
+	}
+
+	if got := dispatcher.candidates(); len(got) != 1 || got[0].InterfaceIndex != 6 {
+		t.Fatalf("single-adapter candidates = %+v, want Ethernet only", got)
+	}
+
+	networks = append(networks, DownloadNetwork{InterfaceIndex: 13, Name: "Wi-Fi"})
+	dispatcher.lastRefresh = time.Now().Add(-3 * time.Second)
+	got := dispatcher.candidates()
+	if len(got) != 2 {
+		t.Fatalf("candidates after Wi-Fi connects = %+v, want both adapters", got)
+	}
+	seen := map[int]bool{}
+	for _, network := range got {
+		seen[network.InterfaceIndex] = true
+	}
+	if !seen[6] || !seen[13] {
+		t.Fatalf("candidates after Wi-Fi connects = %+v, want Ethernet and Wi-Fi", got)
+	}
+}
+
+func TestAdapterMonitorPollsOnceAndClosesFlowsOnAdapterDrop(t *testing.T) {
+	var adapterPresent atomic.Bool
+	var probeFailed atomic.Bool
+	var probeCalls atomic.Int32
+	var closed atomic.Int32
+	adapterPresent.Store(true)
+	probeFailed.Store(true)
+	dispatcher := &adapterDispatcher{
+		monitorInterval: 5 * time.Millisecond,
+		listNetworks: func() ([]DownloadNetwork, error) {
+			probeCalls.Add(1)
+			if probeFailed.Load() {
+				return nil, errors.New("temporary adapter enumeration failure")
+			}
+			if adapterPresent.Load() {
+				return []DownloadNetwork{{InterfaceIndex: 6}}, nil
+			}
+			return nil, nil
+		},
+	}
+
+	unregister := make([]func(), 0, 3)
+	for i := 0; i < 3; i++ {
+		unregister = append(unregister, dispatcher.monitorAdapterFlow(6, func() error {
+			closed.Add(1)
+			return nil
+		}))
+	}
+	t.Cleanup(func() {
+		for _, remove := range unregister {
+			remove()
+		}
+		dispatcher.closeAdapterMonitor()
+	})
+
+	time.Sleep(25 * time.Millisecond)
+	if got := closed.Load(); got != 0 {
+		t.Fatalf("flows closed during adapter enumeration failure: %d", got)
+	}
+
+	probeFailed.Store(false)
+	adapterPresent.Store(false)
+	deadline := time.Now().Add(time.Second)
+	for closed.Load() != 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := closed.Load(); got != 3 {
+		t.Fatalf("closed flows = %d, want all 3 after adapter drop", got)
+	}
+	if got := probeCalls.Load(); got > 10 {
+		t.Fatalf("adapter enumeration ran %d times for 3 flows; expected one shared monitor", got)
+	}
+}
+
 func TestAdapterDispatcherLoadSnapshotReportsActiveFlowsAndRates(t *testing.T) {
 	now := time.Now()
 	counter := &atomic.Uint64{}
@@ -156,6 +240,11 @@ func TestTrackedConnAccountsForBothDirections(t *testing.T) {
 	t.Cleanup(func() {
 		if err := peer.Close(); err != nil {
 			t.Errorf("close peer: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close tracked connection: %v", err)
 		}
 	})
 	var transferred atomic.Uint64
@@ -448,6 +537,16 @@ func TestLocalTCPPipeStopsOnContextCancellation(t *testing.T) {
 		localTCPPipe(ctx, origin, remote)
 		close(done)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = origin.Close()
+		_ = remote.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("TCP flow goroutine did not stop during cleanup")
+		}
+	})
 	cancel()
 	select {
 	case <-done:
@@ -472,6 +571,16 @@ func TestLocalUDPPipeStopsOnContextCancellation(t *testing.T) {
 		localUDPPipe(ctx, origin, remote, remote.LocalAddr(), time.Minute)
 		close(done)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = origin.Close()
+		_ = remote.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("UDP flow goroutine did not stop during cleanup")
+		}
+	})
 	cancel()
 	select {
 	case <-done:

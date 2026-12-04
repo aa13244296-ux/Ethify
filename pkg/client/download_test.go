@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,47 +24,35 @@ import (
 	"time"
 )
 
-func TestDialBoundWithAccessFallback(t *testing.T) {
-	accessErrors := []struct {
-		name string
-		err  error
-	}{
-		{name: "Windows WSAEACCES", err: syscall.Errno(10013)},
-		{name: "access permissions message", err: errors.New("An attempt was made to access a socket in a way forbidden by its access permissions.")},
-	}
-	for _, test := range accessErrors {
-		t.Run(test.name, func(t *testing.T) {
-			fallbackConn, fallbackPeer := net.Pipe()
-			defer func() {
-				_ = fallbackConn.Close()
-				_ = fallbackPeer.Close()
-			}()
-			fallbackCalls := 0
-			conn, err := dialBoundWithAccessFallback(
-				context.Background(),
-				"tcp4",
-				"example.test:443",
-				func(context.Context, string, string) (net.Conn, error) {
-					return nil, test.err
-				},
-				func(_ context.Context, network, address string) (net.Conn, error) {
-					fallbackCalls++
-					if network != "tcp4" || address != "example.test:443" {
-						t.Errorf("fallback target = %s %s, want tcp4 example.test:443", network, address)
-					}
-					return fallbackConn, nil
-				},
-			)
-			if err != nil {
-				t.Fatalf("fallback dial: %v", err)
-			}
-			if conn != fallbackConn {
-				t.Fatal("returned connection is not the fallback connection")
-			}
-			if fallbackCalls != 1 {
-				t.Fatalf("fallback calls = %d, want 1", fallbackCalls)
-			}
-		})
+func TestDialBoundWithAccessFallbackNeverUnbinds(t *testing.T) {
+	for _, testErr := range []error{
+		syscall.Errno(10013),
+		errors.New("An attempt was made to access a socket in a way forbidden by its access permissions."),
+	} {
+		fallbackCalled := false
+		conn, err := dialBoundWithAccessFallback(
+			context.Background(),
+			"tcp4",
+			"example.test:443",
+			func(context.Context, string, string) (net.Conn, error) {
+				return nil, testErr
+			},
+			func(context.Context, string, string) (net.Conn, error) {
+				fallbackCalled = true
+				left, _ := net.Pipe()
+				return left, nil
+			},
+		)
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatal("unexpected connection after binding failed")
+		}
+		if !errors.Is(err, testErr) {
+			t.Fatalf("bound dial error = %v, want %v", err, testErr)
+		}
+		if fallbackCalled {
+			t.Fatal("adapter-bound dial fell back to an unbound socket")
+		}
 	}
 }
 
@@ -311,13 +301,108 @@ func TestDownloadManagerAcceptsSingleAdapterForManagedDownloads(t *testing.T) {
 	t.Fatal("single-adapter download did not complete")
 }
 
+func TestDownloadManagerUsesConfiguredFilenameAndDirectory(t *testing.T) {
+	payload := []byte("download-to-selected-folder")
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rangeHeader := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
+		if rangeHeader == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+			return
+		}
+		bounds := strings.Split(rangeHeader, "-")
+		start, startErr := strconv.Atoi(bounds[0])
+		end, endErr := strconv.Atoi(bounds[1])
+		if startErr != nil || endErr != nil || start < 0 || end < start || end >= len(payload) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/original.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultDirectory := filepath.Join(t.TempDir(), "default")
+	selectedDirectory := filepath.Join(t.TempDir(), "selected", "Compressed")
+	manager := NewDownloadManager(defaultDirectory)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
+	initial, err := manager.startWithNetworksAndHeadersAndOptions(context.Background(), target, []DownloadNetwork{
+		{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"},
+	}, nil, DownloadStartOptions{
+		Filename:        "renamed archive.zip",
+		OutputDirectory: selectedDirectory,
+	})
+	if err != nil {
+		t.Fatalf("start configured download: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshots := manager.List()
+		if len(snapshots) == 1 && snapshots[0].State == "completed" {
+			wantPath := filepath.Join(selectedDirectory, "renamed archive.zip")
+			if snapshots[0].Name != "renamed archive.zip" || snapshots[0].Location != wantPath {
+				t.Fatalf("download name/location = %q / %q, want %q / %q", snapshots[0].Name, snapshots[0].Location, "renamed archive.zip", wantPath)
+			}
+			actual, err := os.ReadFile(wantPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(actual, payload) {
+				t.Fatalf("downloaded file = %q, want %q", actual, payload)
+			}
+			if _, err := os.Stat(filepath.Join(defaultDirectory, "renamed archive.zip")); !os.IsNotExist(err) {
+				t.Fatalf("download unexpectedly appeared in the default folder: %v", err)
+			}
+			return
+		}
+		if len(snapshots) == 1 && snapshots[0].State == "failed" {
+			t.Fatalf("configured download failed: %s", snapshots[0].Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("configured download did not complete; initial state %q", initial.State)
+}
+
+func TestNormalizeDownloadStartOptionsValidatesDestinationAndFilename(t *testing.T) {
+	defaultDirectory := t.TempDir()
+	options, err := normalizeDownloadStartOptions(DownloadStartOptions{}, defaultDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options.OutputDirectory != defaultDirectory {
+		t.Fatalf("default output directory = %q, want %q", options.OutputDirectory, defaultDirectory)
+	}
+
+	for _, invalid := range []DownloadStartOptions{
+		{Filename: "file.bin", OutputDirectory: "relative-folder"},
+		{Filename: "../outside.bin", OutputDirectory: defaultDirectory},
+	} {
+		if _, err := normalizeDownloadStartOptions(invalid, defaultDirectory); err == nil {
+			t.Errorf("normalizeDownloadStartOptions(%+v) unexpectedly succeeded", invalid)
+		}
+	}
+}
+
 func TestDownloadManagerForwardsValidatedBrowserHeaders(t *testing.T) {
 	payload := []byte("authenticated-browser-download")
 	loopbackIndex := testLoopbackInterfaceIndex(t)
 	var invalidHeader atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "session=valid" ||
-			r.Header.Get("User-Agent") != "Ethify browser test" ||
+			r.Header.Get("User-Agent") != "Splixo browser test" ||
+			r.Header.Get("Authorization") != "Bearer short-lived-token" ||
 			(r.URL.Path == "/redirect" && r.Header.Get("Referer") != "https://example.test/page") ||
 			(r.URL.Path != "/redirect" && r.Referer() == "") {
 			invalidHeader.Store(true)
@@ -326,6 +411,7 @@ func TestDownloadManagerForwardsValidatedBrowserHeaders(t *testing.T) {
 			http.Redirect(w, r, "/protected.bin", http.StatusFound)
 			return
 		}
+		w.Header().Set("Content-Disposition", `attachment; filename="server-name.bin"`)
 		rangeHeader := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
 		bounds := strings.Split(rangeHeader, "-")
 		start, startErr := strconv.Atoi(bounds[0])
@@ -342,18 +428,22 @@ func TestDownloadManagerForwardsValidatedBrowserHeaders(t *testing.T) {
 	defer server.Close()
 
 	headers, err := validateDownloadHeaders(map[string]string{
-		"cookie":     "session=valid",
-		"user-agent": "Ethify browser test",
-		"referer":    "https://example.test/page",
+		"cookie":        "session=valid",
+		"user-agent":    "Splixo browser test",
+		"referer":       "https://example.test/page",
+		"authorization": "Bearer short-lived-token",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := validateDownloadHeaders(map[string]string{"Authorization": "secret"}); err == nil {
-		t.Fatal("unexpected browser header was accepted")
+	if _, err := validateDownloadHeaders(map[string]string{"Authorization": "secret\r\nInjected: true"}); err == nil {
+		t.Fatal("authorization header line break was accepted")
 	}
 	if _, err := validateDownloadHeaders(map[string]string{"Cookie": "x\r\nInjected: true"}); err == nil {
 		t.Fatal("header line break was accepted")
+	}
+	if _, err := validateDownloadHeaders(map[string]string{"Cookie": "one", "cookie": "two"}); err == nil {
+		t.Fatal("duplicate case-insensitive header was accepted")
 	}
 
 	target, err := url.Parse(server.URL + "/redirect")
@@ -372,6 +462,9 @@ func TestDownloadManagerForwardsValidatedBrowserHeaders(t *testing.T) {
 	}, headers)
 	if err != nil {
 		t.Fatalf("start authenticated download: %v", err)
+	}
+	if initial.Name != "server-name.bin" {
+		t.Fatalf("download name = %q, want Content-Disposition filename", initial.Name)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -643,6 +736,11 @@ func TestDownloadManagerCombinesBoundInterfaces(t *testing.T) {
 	}
 	directory := t.TempDir()
 	manager := NewDownloadManager(directory)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
 	initial, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
 		{InterfaceIndex: loopbackIndex, Name: "Wi-Fi test", Address: "127.0.0.1"},
 		{InterfaceIndex: loopbackIndex, Name: "Ethernet test", Address: "127.0.0.2"},
@@ -685,6 +783,112 @@ func TestDownloadManagerCombinesBoundInterfaces(t *testing.T) {
 	}
 	if completed.Downloaded != int64(len(payload)) || completed.Progress != 100 {
 		t.Fatalf("download stats = %d bytes, %.1f%%; want %d bytes, 100%%", completed.Downloaded, completed.Progress, len(payload))
+	}
+}
+
+func TestDownloadManagerRetriesStalledRangeOnAnotherAdapter(t *testing.T) {
+	previousIdleTimeout := downloadReadIdleTimeout
+	downloadReadIdleTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		downloadReadIdleTimeout = previousIdleTimeout
+	})
+
+	payload := bytes.Repeat([]byte("stalled-range-retry-"), 4096)
+	var stalledRanges sync.Map
+	var completedRanges sync.Map
+	var stalledRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			http.Error(w, "invalid source address", http.StatusBadRequest)
+			return
+		}
+		rangeHeader := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
+		bounds := strings.Split(rangeHeader, "-")
+		if len(bounds) != 2 {
+			http.Error(w, "range required", http.StatusBadRequest)
+			return
+		}
+		start, err := strconv.Atoi(bounds[0])
+		if err != nil {
+			http.Error(w, "invalid range start", http.StatusBadRequest)
+			return
+		}
+		end, err := strconv.Atoi(bounds[1])
+		if err != nil || start < 0 || end < start || end >= len(payload) {
+			http.Error(w, "invalid range end", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if start == 0 && end == 0 {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+			return
+		}
+
+		key := fmt.Sprintf("%d-%d", start, end)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		if host == "127.0.0.1" {
+			stalledRequests.Add(1)
+			stalledRanges.Store(key, struct{}{})
+			_, _ = w.Write(payload[start : start+1])
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
+		if host == "127.0.0.2" {
+			completedRanges.Store(key, struct{}{})
+		}
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/stalled.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	manager := NewDownloadManager(directory)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	initial, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
+		{InterfaceIndex: loopbackIndex, Name: "Stalled adapter", Address: "127.0.0.1"},
+		{InterfaceIndex: loopbackIndex, Name: "Available adapter", Address: "127.0.0.2"},
+	})
+	if err != nil {
+		t.Fatalf("start download: %v", err)
+	}
+	waitForDownloadState(t, manager, initial.ID, "completed")
+
+	if got := stalledRequests.Load(); got == 0 {
+		t.Fatal("server did not observe a stalled range request")
+	}
+	reassigned := false
+	stalledRanges.Range(func(key, _ any) bool {
+		if _, ok := completedRanges.Load(key); ok {
+			reassigned = true
+			return false
+		}
+		return true
+	})
+	if !reassigned {
+		t.Fatal("no stalled range was completed through the other adapter")
+	}
+	actual, err := os.ReadFile(filepath.Join(directory, initial.Name))
+	if err != nil {
+		t.Fatalf("read completed download: %v", err)
+	}
+	if !bytes.Equal(actual, payload) {
+		t.Fatal("downloaded file does not match server content")
 	}
 }
 
@@ -756,6 +960,11 @@ func TestDownloadManagerFallsBackToSingleAdapterWithoutRangeSupport(t *testing.T
 	}
 
 	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
 	snapshot, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
 		{InterfaceIndex: loopbackIndex, Name: "Wi-Fi test", Address: "127.0.0.1"},
 		{InterfaceIndex: loopbackIndex, Name: "Ethernet test", Address: "127.0.0.2"},
@@ -923,6 +1132,136 @@ func TestDownloadManagerSkipsUnreachableAdapterWhenAnotherProbeSucceeds(t *testi
 	}
 	if !bytes.Equal(actual, payload) {
 		t.Fatalf("downloaded file = %q, want %q", actual, payload)
+	}
+}
+
+func TestDownloadCompletionReportsSHA256AndMatchesPayload(t *testing.T) {
+	payload := []byte("splixo-integrity-test-payload")
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+			return
+		}
+		rangeHeader := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
+		bounds := strings.Split(rangeHeader, "-")
+		if len(bounds) != 2 {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		start, _ := strconv.Atoi(bounds[0])
+		end, _ := strconv.Atoi(bounds[1])
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL + "/hash.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close hash download manager: %v", err)
+		}
+	})
+	network := []DownloadNetwork{{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}}
+	snapshot, err := manager.startWithNetworks(context.Background(), target, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForDownloadState(t, manager, snapshot.ID, "completed")
+	completed := manager.List()[0]
+	sum := sha256.Sum256(payload)
+	want := hex.EncodeToString(sum[:])
+	if completed.SHA256 != want {
+		t.Fatalf("reported SHA256 = %q, want %q", completed.SHA256, want)
+	}
+	actual, err := os.ReadFile(completed.Location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualSum := sha256.Sum256(actual)
+	if hex.EncodeToString(actualSum[:]) != want {
+		t.Fatal("completed file hash does not match downloaded payload")
+	}
+}
+
+func TestDownloadLinkCutPausesWithoutCorruptingFinalFile(t *testing.T) {
+	payload := bytes.Repeat([]byte("link-cut-payload"), 4096)
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	requestStarted := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+			return
+		}
+		select {
+		case requestStarted <- struct{}{}:
+		default:
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijacking unavailable", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL + "/link-cut.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() { _ = manager.Close() })
+	snapshot, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
+		{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("link-cut range request did not start")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var recovered *DownloadSnapshot
+	for time.Now().Before(deadline) {
+		for _, task := range manager.List() {
+			if task.ID != snapshot.ID {
+				continue
+			}
+			if task.State == "paused" || task.State == "failed" {
+				copy := task
+				recovered = &copy
+			}
+		}
+		if recovered != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if recovered == nil {
+		t.Fatal("link-cut download did not settle cleanly")
+	}
+	if !recovered.CanResume {
+		t.Fatal("link-cut download should remain resumable")
+	}
+	if _, err := os.Stat(recovered.Location); err == nil {
+		t.Fatal("completed destination should not exist after a link cut")
 	}
 }
 

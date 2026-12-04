@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 type Link = {
   interfaceIndex: number;
@@ -35,6 +35,25 @@ type Download = {
   error?: string;
   canResume: boolean;
   networks: DownloadNetwork[];
+};
+
+type DownloadLocation = {
+  directory: string;
+};
+
+type DownloadDialog = {
+  url: string;
+  name: string;
+  size: number;
+  supportsRange: boolean;
+  defaultDirectory: string;
+  category: string;
+  outputDirectory: string;
+};
+
+type DuplicateDownloadPrompt = {
+  incoming: DownloadDialog;
+  matches: Download[];
 };
 
 type TorrentDownload = {
@@ -211,21 +230,38 @@ const categoryExtensions: Record<string, string[]> = {
   music: ["mp3", "m4a", "flac", "wav", "ogg", "aac"],
   documents: ["pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx"],
 };
+const downloadCategories = ["Downloads", "Programs", "Videos", "Compressed", "Music", "Documents"];
 
 function isInFileCategory(name: string, category: string) {
   const extension = name.split(".").pop()?.toLowerCase() ?? "";
   return categoryExtensions[category.toLowerCase()]?.includes(extension) ?? false;
 }
 
+function downloadCategoryForName(name: string) {
+  const extension = name.split(".").pop()?.toLowerCase() ?? "";
+  return downloadCategories.find((category) => categoryExtensions[category.toLowerCase()]?.includes(extension)) ?? "Downloads";
+}
+
+function categoryDownloadDirectory(defaultDirectory: string, category: string) {
+  if (category === "Downloads") return defaultDirectory;
+  const root = defaultDirectory.replace(/[\\/]+$/, "");
+  const separator = defaultDirectory.includes("\\") ? "\\" : "/";
+  return `${root}${separator}${category}`;
+}
+
+function rememberedDownloadDirectory(category: string) {
+  return window.localStorage.getItem(`ethify.download-directory.${category.toLowerCase()}`) ?? "";
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.method && init.method.toUpperCase() !== "GET") {
-    headers.set("X-Ethify-Request", "1");
+    headers.set("X-Splixo-Request", "1");
   }
   const response = await fetch(path, { ...init, headers });
   const result = await response.json().catch(() => ({} as { error?: string }));
   if (!response.ok) {
-    throw new Error(result.error ?? `Request failed (${response.status})`);
+    throw new Error(result.error ?? `Request to ${path.split("?")[0]} failed (${response.status})`);
   }
   return result as T;
 }
@@ -363,7 +399,15 @@ function estimatedTime(size: number, downloaded: number, bytesPerSecond: number)
 
 type TransferSortField = "name" | "size" | "state" | "progress" | "speed" | "upload" | "eta" | "peers" | "connections" | "added";
 type TransferRecord = Download | TorrentDownload;
+type TransferKind = "downloads" | "torrents";
 type TransferSort = { field: TransferSortField; direction: 1 | -1 };
+
+function transferSelectionRange(ids: string[], anchorId: string, targetId: string) {
+  const anchorIndex = ids.indexOf(anchorId);
+  const targetIndex = ids.indexOf(targetId);
+  if (anchorIndex < 0 || targetIndex < 0) return new Set([targetId]);
+  return new Set(ids.slice(Math.min(anchorIndex, targetIndex), Math.max(anchorIndex, targetIndex) + 1));
+}
 
 function transferSortValue(task: TransferRecord, field: TransferSortField): string | number {
   switch (field) {
@@ -431,9 +475,13 @@ function App() {
   const [networkRefreshing, setNetworkRefreshing] = useState(false);
   const [download, setDownload] = useState<Download>();
   const [downloadTasks, setDownloadTasks] = useState<Download[]>([]);
+  const [downloadLocation, setDownloadLocation] = useState("");
   const [torrentTasks, setTorrentTasks] = useState<TorrentDownload[]>([]);
   const [selectedTorrentId, setSelectedTorrentId] = useState("");
   const [selectedDownloadId, setSelectedDownloadId] = useState("");
+  const [selectedTorrentIds, setSelectedTorrentIds] = useState<Set<string>>(() => new Set());
+  const [selectedDownloadIds, setSelectedDownloadIds] = useState<Set<string>>(() => new Set());
+  const selectionAnchor = useRef<{ kind: TransferKind; id: string } | undefined>(undefined);
   const [activeTab, setActiveTab] = useState<"system" | "downloads" | "torrents">("downloads");
   const [activeCategory, setActiveCategory] = useState("All Downloads");
   const [activeTorrentCategory, setActiveTorrentCategory] = useState("All Torrents");
@@ -446,8 +494,12 @@ function App() {
   const [inspectorHeight, setInspectorHeight] = useState(188);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: "downloads" | "torrents"; id: string }>();
   const [propertiesTarget, setPropertiesTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
-  const [removeTarget, setRemoveTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
+  const [removeTarget, setRemoveTarget] = useState<{ kind: TransferKind; ids: string[] }>();
   const [deleteTransferFiles, setDeleteTransferFiles] = useState(false);
+  const [removeDialogError, setRemoveDialogError] = useState("");
+  const [removeProgress, setRemoveProgress] = useState(0);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const removeBusyRef = useRef(false);
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>({ freeBytes: 0, dhtNodes: 0 });
   const [browserIntegration, setBrowserIntegration] = useState<BrowserIntegration>({
     supported: false,
@@ -497,13 +549,20 @@ function App() {
   const [addDialogError, setAddDialogError] = useState("");
   const [addTransferBusy, setAddTransferBusy] = useState(false);
   const [url, setUrl] = useState("");
-  const [downloadDialog, setDownloadDialog] = useState<{ url: string; name: string; size: number; supportsRange: boolean }>();
+  const [downloadDialog, setDownloadDialog] = useState<DownloadDialog>();
+  const [duplicateDownloadPrompt, setDuplicateDownloadPrompt] = useState<DuplicateDownloadPrompt>();
+  const [downloadDialogError, setDownloadDialogError] = useState("");
+  const [downloadConfirmBusy, setDownloadConfirmBusy] = useState(false);
+  const [rememberDownloadDirectory, setRememberDownloadDirectory] = useState(false);
   const [refreshAddressDialog, setRefreshAddressDialog] = useState<{ id: string; name: string; url: string }>();
-  const [downloadSaveFolder, setDownloadSaveFolder] = useState("Downloads");
   const [torrentSource, setTorrentSource] = useState("");
   const [movingTransfer, setMovingTransfer] = useState<{ kind: "downloads" | "torrents"; id: string }>();
   const [moveDestination, setMoveDestination] = useState("");
+  const [moveError, setMoveError] = useState("");
+  const [moveBusy, setMoveBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const urlInputEdited = useRef(false);
+  const clipboardPasteRequest = useRef(0);
   const networkRefreshInFlight = useRef(false);
   const networkRefreshMounted = useRef(false);
   const completionNotificationsReady = useRef(false);
@@ -597,6 +656,221 @@ function App() {
       <span aria-label={`Resize ${label} column`} className="column-resizer" onPointerDown={(event) => startColumnResize(event, key)} role="separator" />
     </th>
   );
+  const toolbarTransferKind: TransferKind = activeTab === "torrents" ? "torrents" : "downloads";
+  const toolbarSelection = getSelectedTransfers(toolbarTransferKind);
+  const visibleDownloadSelectionCount = sortedDownloadTasks.reduce(
+    (count, task) => count + Number(selectedDownloadIds.has(task.id)),
+    0,
+  );
+  const visibleTorrentSelectionCount = sortedTorrentTasks.reduce(
+    (count, task) => count + Number(selectedTorrentIds.has(task.id)),
+    0,
+  );
+  const canResumeSelection = toolbarSelection.some((task) => task.canResume);
+  const canPauseSelection = toolbarSelection.some((task) =>
+    toolbarTransferKind === "torrents"
+      ? ["metadata", "downloading"].includes(task.state)
+      : ["downloading", "cancelling"].includes(task.state),
+  );
+
+  function focusTransfer(kind: TransferKind, id: string) {
+    if (kind === "downloads") setSelectedDownloadId(id);
+    else setSelectedTorrentId(id);
+  }
+
+  function selectSingleTransfer(kind: TransferKind, id: string) {
+    selectionAnchor.current = { kind, id };
+    focusTransfer(kind, id);
+    if (kind === "downloads") setSelectedDownloadIds(new Set([id]));
+    else setSelectedTorrentIds(new Set([id]));
+  }
+
+  function selectTransferRow(kind: TransferKind, id: string, event: MouseEvent<HTMLTableRowElement>) {
+    const tasks = kind === "downloads" ? sortedDownloadTasks : sortedTorrentTasks;
+    const ids = tasks.map((task) => task.id);
+    const currentIds = kind === "downloads" ? selectedDownloadIds : selectedTorrentIds;
+    const setIds = kind === "downloads" ? setSelectedDownloadIds : setSelectedTorrentIds;
+
+    if (event.shiftKey) {
+      const anchor = selectionAnchor.current?.kind === kind
+        ? selectionAnchor.current.id
+        : (kind === "downloads" ? selectedDownloadId : selectedTorrentId) || id;
+      setIds(transferSelectionRange(ids, anchor, id));
+    } else if (event.ctrlKey || event.metaKey) {
+      setIds((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      selectionAnchor.current = { kind, id };
+    } else {
+      selectSingleTransfer(kind, id);
+    }
+    focusTransfer(kind, id);
+    event.currentTarget.closest<HTMLElement>(".transfer-table-wrap")?.focus({ preventScroll: true });
+  }
+
+  function setTransferChecked(kind: TransferKind, id: string, checked: boolean) {
+    const setIds = kind === "downloads" ? setSelectedDownloadIds : setSelectedTorrentIds;
+    setIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    if (checked) {
+      selectionAnchor.current = { kind, id };
+      focusTransfer(kind, id);
+    }
+  }
+
+  function selectVisibleTransfers(kind: TransferKind, checked: boolean) {
+    const tasks = kind === "downloads" ? sortedDownloadTasks : sortedTorrentTasks;
+    const setIds = kind === "downloads" ? setSelectedDownloadIds : setSelectedTorrentIds;
+    setIds(checked ? new Set(tasks.map((task) => task.id)) : new Set());
+    if (checked && tasks.length > 0) {
+      selectionAnchor.current = { kind, id: tasks[0].id };
+      focusTransfer(kind, tasks[0].id);
+    }
+  }
+
+  function openTransferProperties(kind: TransferKind, id: string, event: MouseEvent<HTMLTableRowElement>) {
+    event.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    selectSingleTransfer(kind, id);
+    setPropertiesTarget({ kind, id });
+  }
+
+  function getSelectedTransfers(kind: TransferKind) {
+    const tasks = kind === "downloads" ? sortedDownloadTasks : sortedTorrentTasks;
+    const selectedIds = kind === "downloads" ? selectedDownloadIds : selectedTorrentIds;
+    return tasks.filter((task) => selectedIds.has(task.id));
+  }
+
+  function requestRemoveTransfers(kind: TransferKind, ids: string[]) {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return;
+    setDeleteTransferFiles(false);
+    setRemoveDialogError("");
+    setRemoveProgress(0);
+    setRemoveTarget({ kind, ids: uniqueIds });
+  }
+
+  async function confirmRemoveTransfers(tasks: Array<Download | TorrentDownload>) {
+    if (!removeTarget || removeBusy || tasks.length === 0) return;
+    removeBusyRef.current = true;
+    setRemoveBusy(true);
+    setRemoveDialogError("");
+    setRemoveProgress(0);
+    const failed: Array<{ name: string; error: string }> = [];
+    try {
+      for (const [index, task] of tasks.entries()) {
+        const result = await stopTransfer(removeTarget.kind, task.id, deleteTransferFiles);
+        if (!result.ok) failed.push({ name: task.name || task.id, error: result.error });
+        setRemoveProgress(index + 1);
+      }
+      if (failed.length > 0) {
+        const details = failed.slice(0, 3).map(({ name, error }) => `${name}: ${error}`).join("; ");
+        const remaining = failed.length > 3 ? `; and ${failed.length - 3} more` : "";
+        setRemoveDialogError(`Could not remove ${failed.length} transfer${failed.length === 1 ? "" : "s"}. ${details}${remaining}`);
+        return;
+      }
+      setRemoveTarget(undefined);
+    } finally {
+      removeBusyRef.current = false;
+      setRemoveBusy(false);
+    }
+  }
+
+  function handleTransferListKeyDown(kind: TransferKind, event: ReactKeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement | null;
+    const selectionCheckbox = target instanceof HTMLInputElement && target.classList.contains("transfer-row-checkbox");
+    if (target?.closest("thead") || (target?.closest("input, textarea, select, [contenteditable='true']") && !selectionCheckbox)) return;
+
+    const tasks = kind === "downloads" ? sortedDownloadTasks : sortedTorrentTasks;
+    const ids = tasks.map((task) => task.id);
+    const focusedId = kind === "downloads" ? selectedDownloadId : selectedTorrentId;
+    const selectedIds = kind === "downloads" ? selectedDownloadIds : selectedTorrentIds;
+    const setIds = kind === "downloads" ? setSelectedDownloadIds : setSelectedTorrentIds;
+
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      if (ids.length === 0) return;
+      event.preventDefault();
+      const nextFocusedId = ids.includes(focusedId) ? focusedId : ids[0];
+      setIds(new Set(ids));
+      selectionAnchor.current = { kind, id: nextFocusedId };
+      focusTransfer(kind, nextFocusedId);
+      return;
+    }
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (ids.length === 0) return;
+      event.preventDefault();
+      event.currentTarget.focus({ preventScroll: true });
+      const currentIndex = ids.indexOf(focusedId);
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const nextIndex = currentIndex < 0
+        ? (direction > 0 ? 0 : ids.length - 1)
+        : Math.max(0, Math.min(ids.length - 1, currentIndex + direction));
+      const nextId = ids[nextIndex];
+      if (nextId === focusedId) {
+        if (!selectedIds.has(nextId)) selectSingleTransfer(kind, nextId);
+        return;
+      }
+
+      if (event.shiftKey) {
+        const anchor = selectionAnchor.current?.kind === kind
+          ? selectionAnchor.current.id
+          : (focusedId || nextId);
+        setIds(transferSelectionRange(ids, anchor, nextId));
+        if (!selectionAnchor.current || selectionAnchor.current.kind !== kind) {
+          selectionAnchor.current = { kind, id: anchor };
+        }
+        focusTransfer(kind, nextId);
+      } else {
+        selectSingleTransfer(kind, nextId);
+      }
+
+      const row = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-transfer-id]"))
+        .find((item) => item.dataset.transferId === nextId);
+      row?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+
+    if (event.key === "Delete") {
+      const selected = tasks.filter((task) => selectedIds.has(task.id)).map((task) => task.id);
+      if (selected.length === 0) return;
+      event.preventDefault();
+      requestRemoveTransfers(kind, selected);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    void api<DownloadLocation>("/api/download-location")
+      .then((result) => {
+        if (active) setDownloadLocation(result.directory);
+      })
+      .catch((error: unknown) => {
+        if (active) setNotice(error instanceof Error ? error.message : "Could not read the default download location.");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sortedDownloadTasks.length > 0 && !sortedDownloadTasks.some((task) => task.id === selectedDownloadId)) {
+      selectSingleTransfer("downloads", sortedDownloadTasks[0].id);
+    }
+  }, [sortedDownloadTasks, selectedDownloadId]);
+
+  useEffect(() => {
+    if (sortedTorrentTasks.length > 0 && !sortedTorrentTasks.some((task) => task.id === selectedTorrentId)) {
+      selectSingleTransfer("torrents", sortedTorrentTasks[0].id);
+    }
+  }, [sortedTorrentTasks, selectedTorrentId]);
 
   useEffect(() => {
     if (!systemTraffic.supported) return;
@@ -822,7 +1096,7 @@ function App() {
     setAddTransferBusy(true);
     setAddDialogError("");
     try {
-      const probe = await api<{ size: number; filename: string; supportsRange: boolean }>("/api/downloads/probe", {
+      const probe = await api<{ size: number; filename: string; supportsRange: boolean; outputDirectory: string; duplicates?: Download[] }>("/api/downloads/probe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -830,12 +1104,33 @@ function App() {
           interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
         }),
       });
-      setDownloadDialog({
+      if (!probe.outputDirectory) throw new Error("Splixo could not determine the default download folder.");
+      const name = probe.filename || trimmed.split(/[?#]/)[0].split(/[\\/]/).pop() || "download";
+      const category = downloadCategoryForName(name);
+      let outputDirectory = categoryDownloadDirectory(probe.outputDirectory, category);
+      let preferenceError = "";
+      try {
+        outputDirectory = rememberedDownloadDirectory(category) || outputDirectory;
+      } catch {
+        preferenceError = "Folder preferences are unavailable in this session.";
+      }
+      const incoming: DownloadDialog = {
         url: trimmed,
-        name: probe.filename || trimmed.split(/[?#]/)[0].split(/[\\/]/).pop() || "download",
+        name,
         size: probe.size,
         supportsRange: probe.supportsRange,
-      });
+        defaultDirectory: probe.outputDirectory,
+        category,
+        outputDirectory,
+      };
+      if (probe.duplicates?.length) {
+        setDuplicateDownloadPrompt({ incoming, matches: probe.duplicates });
+        setAddDialog(undefined);
+        return;
+      }
+      setDownloadDialog(incoming);
+      setRememberDownloadDirectory(true);
+      setDownloadDialogError(preferenceError);
       setAddDialog(undefined);
       setNotice("");
       return;
@@ -848,6 +1143,8 @@ function App() {
 
   async function confirmDownload(downloadLater: boolean) {
     if (!downloadDialog) return;
+    setDownloadConfirmBusy(true);
+    setDownloadDialogError("");
     try {
       const created = await api<Download>("/api/downloads", {
         method: "POST",
@@ -856,17 +1153,89 @@ function App() {
           url: downloadDialog.url,
           interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
           downloadLater,
+          filename: downloadDialog.name,
+          outputDirectory: downloadDialog.outputDirectory,
         }),
       });
+      let preferenceWarning = "";
+      if (rememberDownloadDirectory) {
+        try {
+          window.localStorage.setItem(
+            `ethify.download-directory.${downloadDialog.category.toLowerCase()}`,
+            downloadDialog.outputDirectory,
+          );
+        } catch {
+          preferenceWarning = " The folder preference could not be saved.";
+        }
+      }
       setDownload(created);
-      setSelectedDownloadId(created.id);
+      selectSingleTransfer("downloads", created.id);
       setDownloadDialog(undefined);
       setNotice(selectedNetworks.length > 1
         ? `${downloadLater ? "Queued" : "Downloading"} ${created.name} across ${selectedNetworks.length} network adapters.`
         : `${downloadLater ? "Queued" : "Downloading"} ${created.name} over ${selectedNetworks[0].name}.`);
+      if (preferenceWarning) setNotice((current) => `${current}${preferenceWarning}`);
       setUrl("");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not start the download.");
+      setDownloadDialogError(error instanceof Error ? error.message : "Could not start the download.");
+    } finally {
+      setDownloadConfirmBusy(false);
+    }
+  }
+
+  function chooseDuplicateAction(match: Download, action: "view" | "resume" | "refresh") {
+    if (!duplicateDownloadPrompt) return;
+    const incoming = duplicateDownloadPrompt.incoming;
+    setDuplicateDownloadPrompt(undefined);
+    setActiveTab("downloads");
+    selectSingleTransfer("downloads", match.id);
+    if (action === "refresh") {
+      setRefreshAddressDialog({ id: match.id, name: match.name, url: incoming.url });
+      return;
+    }
+    if (action === "resume") {
+      void resumeDownload(match.id);
+      return;
+    }
+    setDownload(match);
+    setNotice(`Showing existing ${match.name} transfer.`);
+  }
+
+  function downloadAnotherCopy() {
+    if (!duplicateDownloadPrompt) return;
+    setDownloadDialog(duplicateDownloadPrompt.incoming);
+    setDownloadDialogError("");
+    setRememberDownloadDirectory(true);
+    setDuplicateDownloadPrompt(undefined);
+  }
+
+  function changeDownloadCategory(category: string) {
+    if (!downloadDialog) return;
+    let outputDirectory = categoryDownloadDirectory(downloadDialog.defaultDirectory, category);
+    let preferenceError = "";
+    try {
+      outputDirectory = rememberedDownloadDirectory(category) || outputDirectory;
+    } catch {
+      preferenceError = "Folder preferences are unavailable in this session.";
+    }
+    setDownloadDialog({ ...downloadDialog, category, outputDirectory });
+    setDownloadDialogError(preferenceError);
+  }
+
+  async function browseDownloadDirectory() {
+    if (!downloadDialog) return;
+    setDownloadDialogError("");
+    try {
+      const bridge = window.go?.main?.DesktopBridge;
+      const nativePath = await bridge?.PickDirectory();
+      if (nativePath) {
+        setDownloadDialog((current) => current ? { ...current, outputDirectory: nativePath } : current);
+      } else if (!bridge) {
+        const result = await api<{ path: string }>("/api/select-transfer-folder", { method: "POST" });
+        setDownloadDialog((current) => current ? { ...current, outputDirectory: result.path } : current);
+      }
+    } catch (error) {
+      setDownloadDialogError(error instanceof Error ? error.message : "Could not choose a folder.");
     }
   }
 
@@ -949,7 +1318,7 @@ function App() {
           interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
         }),
       });
-      setSelectedTorrentId(created.id);
+      selectSingleTransfer("torrents", created.id);
       setTorrentSource("");
       setAddDialog(undefined);
       setNotice(created.networks.length > 1
@@ -967,6 +1336,37 @@ function App() {
     await addTorrentSource(torrentSource.trim());
   }
 
+  async function autoPasteClipboardDownloadURL(request: number) {
+    if (!navigator.clipboard?.readText) {
+      if (request === clipboardPasteRequest.current && !urlInputEdited.current) {
+        setAddDialogError("Clipboard access is unavailable. Paste the download link manually.");
+      }
+      return;
+    }
+
+    let clipboardText: string;
+    try {
+      clipboardText = await navigator.clipboard.readText();
+    } catch {
+      if (request === clipboardPasteRequest.current && !urlInputEdited.current) {
+        setAddDialogError("Clipboard access is unavailable. Paste the download link manually.");
+      }
+      return;
+    }
+
+    const candidate = clipboardText.trim();
+    if (request !== clipboardPasteRequest.current || urlInputEdited.current || !candidate) return;
+
+    try {
+      const parsed = new URL(candidate);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) {
+        setUrl(candidate);
+      }
+    } catch {
+      // Other clipboard content should leave the URL field ready for manual entry.
+    }
+  }
+
   function openAddURLDialog() {
     setActiveTab("downloads");
     setActiveCategory("All Downloads");
@@ -974,9 +1374,13 @@ function App() {
     setAddDialogError("");
     setNotice("");
     setAddDialog("url");
+    urlInputEdited.current = false;
+    const request = ++clipboardPasteRequest.current;
+    void autoPasteClipboardDownloadURL(request);
   }
 
   function openAddTorrentDialog() {
+    clipboardPasteRequest.current += 1;
     setActiveTab("torrents");
     setActiveTorrentCategory("All Torrents");
     setTorrentSource("");
@@ -1034,7 +1438,7 @@ function App() {
     }
   }
 
-  async function stopTransfer(kind: "downloads" | "torrents", id: string, deleteFiles = false) {
+  async function stopTransfer(kind: "downloads" | "torrents", id: string, deleteFiles = false): Promise<{ ok: true } | { ok: false; error: string }> {
     const isDownloadQueue = kind === "downloads";
     const listPath = `/api/${kind}`;
     const cancelPath = `/api/${kind}/cancel`;
@@ -1071,8 +1475,11 @@ function App() {
       setNotice(isDownloadQueue
         ? "Stopped download and removed its partial file; completed files are kept."
         : "Stopped torrent and removed its resume data; downloaded files are kept.");
+      return { ok: true };
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not stop transfer.");
+      const message = error instanceof Error ? error.message : "Could not stop transfer.";
+      setNotice(message);
+      return { ok: false, error: message };
     }
   }
 
@@ -1088,12 +1495,35 @@ function App() {
     }
   }
 
+  async function changeDefaultDownloadLocation() {
+    try {
+      const bridge = window.go?.main?.DesktopBridge;
+      let directory = await bridge?.PickDirectory();
+      if (!directory && !bridge) {
+        const result = await api<{ path: string }>("/api/select-transfer-folder", { method: "POST" });
+        directory = result.path;
+      }
+      if (!directory) return;
+      const result = await api<DownloadLocation>("/api/download-location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ directory }),
+      });
+      setDownloadLocation(result.directory);
+      setNotice("Default download location changed. Existing transfers stay in their current folders.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not change the default download location.");
+    }
+  }
+
   function beginMove(kind: "downloads" | "torrents", id: string, location: string) {
+    setMoveError("");
     setMovingTransfer({ kind, id });
     setMoveDestination(parentFolder(location));
   }
 
   async function browseMoveDestination() {
+    setMoveError("");
     try {
       const nativePath = await window.go?.main?.DesktopBridge?.PickDirectory();
       if (nativePath) {
@@ -1105,33 +1535,101 @@ function App() {
         setMoveDestination(result.path);
       }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not choose a folder.");
+      setMoveError(error instanceof Error ? error.message : "Could not choose a folder.");
     }
   }
 
   async function moveTransfer() {
-    if (!movingTransfer) return;
+    if (!movingTransfer || moveBusy) return;
+    const target = movingTransfer;
+    const activeTask = target.kind === "downloads"
+      ? downloadTasks.find((task) => task.id === target.id)
+      : torrentTasks.find((task) => task.id === target.id);
+    const wasActive = target.kind === "downloads"
+      ? activeTask?.state === "downloading"
+      : activeTask !== undefined && ["downloading", "metadata"].includes(activeTask.state);
+    const resumeAfterMove = wasActive &&
+      (target.kind === "torrents" || Boolean(activeTask?.canResume));
+    let pausedForMove = false;
+    setMoveBusy(true);
+    setMoveError("");
     try {
-      if (movingTransfer.kind === "downloads") {
+      if (target.kind === "downloads") {
+        if (wasActive) {
+          await api<{ success: boolean }>("/api/downloads/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: target.id }),
+          });
+          let settled = false;
+          for (let attempt = 0; attempt < 50; attempt += 1) {
+            const tasks = await api<Download[]>("/api/downloads");
+            setDownloadTasks(tasks);
+            const current = tasks.find((task) => task.id === target.id);
+            if (!current) throw new Error("Download disappeared while it was being paused.");
+            if (["paused", "failed", "completed"].includes(current.state)) {
+              pausedForMove = current.state !== "completed";
+              settled = true;
+              break;
+            }
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
+          }
+          if (!settled) throw new Error("Download did not pause in time. Wait for it to settle and try again.");
+        }
         const updated = await api<Download>("/api/downloads/action", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: movingTransfer.id, action: "move", destination: moveDestination }),
+          body: JSON.stringify({ id: target.id, action: "move", destination: moveDestination }),
         });
         setDownloadTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
         setDownload((current) => current?.id === updated.id ? updated : current);
+        setMovingTransfer(undefined);
+        setNotice("Transfer location updated.");
+        if (resumeAfterMove && updated.state !== "completed") await resumeDownload(target.id);
+        else if (wasActive && updated.state !== "completed") {
+          setNotice("Transfer moved. This download cannot resume automatically.");
+        }
       } else {
+        if (wasActive) {
+          await api<{ success: boolean }>("/api/torrents/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: target.id }),
+          });
+          let settled = false;
+          for (let attempt = 0; attempt < 50; attempt += 1) {
+            const tasks = await api<TorrentDownload[]>("/api/torrents");
+            setTorrentTasks(tasks);
+            const current = tasks.find((task) => task.id === target.id);
+            if (!current) throw new Error("Torrent disappeared while it was being paused.");
+            if (["paused", "failed", "completed", "cancelled"].includes(current.state)) {
+              pausedForMove = current.state !== "completed" && current.state !== "cancelled";
+              settled = true;
+              break;
+            }
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
+          }
+          if (!settled) throw new Error("Torrent did not pause in time. Wait for it to settle and try again.");
+        }
         const updated = await api<TorrentDownload>("/api/torrents/action", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: movingTransfer.id, action: "move", destination: moveDestination }),
+          body: JSON.stringify({ id: target.id, action: "move", destination: moveDestination }),
         });
         setTorrentTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
+        setMovingTransfer(undefined);
+        setNotice("Transfer location updated.");
+        if (resumeAfterMove && updated.state !== "completed" && updated.state !== "cancelled") await resumeTorrent(target.id);
       }
-      setMovingTransfer(undefined);
-      setNotice("Transfer location updated.");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not move transfer.");
+      const message = error instanceof Error ? error.message : "Could not move transfer.";
+      setMoveError(message);
+      if (pausedForMove && resumeAfterMove) {
+        if (target.kind === "downloads") await resumeDownload(target.id);
+        else await resumeTorrent(target.id);
+      }
+    } finally {
+      setMoveBusy(false);
     }
   }
 
@@ -1176,9 +1674,9 @@ function App() {
         method: "POST",
       });
       if (!result.success) throw new Error(result.status);
-      setNotice("Windows elevation prompt started. Approve it to restart Ethify as Administrator.");
+      setNotice("Windows elevation prompt started. Approve it to restart Splixo as Administrator.");
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "Could not restart Ethify as Administrator.";
+      const reason = error instanceof Error ? error.message : "Could not restart Splixo as Administrator.";
       setRouterError(reason);
       setNotice(reason);
     }
@@ -1310,7 +1808,7 @@ function App() {
         body: JSON.stringify(preset ? { preset } : { executable }),
       });
       if (result.preset === "steam") setProxyLaunchTarget(result.executable);
-      setNotice(`Started ${result.preset === "steam" ? "Steam" : result.executable} with Ethify proxy settings (PID ${result.processId}).`);
+      setNotice(`Started ${result.preset === "steam" ? "Steam" : result.executable} with Splixo proxy settings (PID ${result.processId}).`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not launch the app through the proxy.");
     } finally {
@@ -1403,6 +1901,7 @@ function App() {
         setOpenMenu("");
         setContextMenu(undefined);
         setAddDialog(undefined);
+        if (!removeBusyRef.current) setRemoveTarget(undefined);
         return;
       }
       if (isEditing) return;
@@ -1440,9 +1939,11 @@ function App() {
         }
         break;
       case "stop-selected":
-      case "remove-selected":
         if (selectedDownload) void stopTransfer("downloads", selectedDownload.id);
         else if (selectedTorrent) void stopTransfer("torrents", selectedTorrent.id);
+        break;
+      case "remove-selected":
+        requestRemoveTransfers(toolbarTransferKind, toolbarSelection.map((task) => task.id));
         break;
       case "system":
         setActiveTab("system");
@@ -1474,7 +1975,7 @@ function App() {
         setActiveTab("torrents");
         break;
       case "about":
-        setNotice("Ethify · Multi-adapter download manager");
+        setNotice("Splixo · Multi-adapter download manager");
         break;
       case "quit":
         window.go?.main?.DesktopBridge?.Quit();
@@ -1561,14 +2062,16 @@ function App() {
       : torrentTasks.find((item) => item.id === id);
     setContextMenu(undefined);
     if (!task) return;
-    if (kind === "downloads") setSelectedDownloadId(id);
-    else setSelectedTorrentId(id);
+    selectSingleTransfer(kind, id);
     switch (action) {
       case "open":
         await openTransfer(kind, id, "open");
         break;
       case "folder":
         await openTransfer(kind, id, "open-folder");
+        break;
+      case "move":
+        if (kind === "downloads") beginMove(kind, id, task.location);
         break;
       case "resume":
         if (kind === "downloads") await resumeDownload(id);
@@ -1583,8 +2086,7 @@ function App() {
         else await cancelTorrent(id);
         break;
       case "remove":
-        setDeleteTransferFiles(false);
-        setRemoveTarget({ kind, id });
+        requestRemoveTransfers(kind, [id]);
         break;
       case "copy":
         try {
@@ -1621,14 +2123,11 @@ function App() {
       <header className="topbar">
         <div className="desktop-titlebar">
           <div className="titlebar-drag">
-            <a className="brand" href="#" aria-label="Ethify home">
+            <a className="brand" href="#" aria-label="Splixo home">
               <span className="brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 64 64" fill="none">
-                  <path d="M47 13H25a12 12 0 0 0-12 12v14a12 12 0 0 0 12 12h22M14 32h27" />
-                  <circle cx="43" cy="32" r="3" />
-                </svg>
+                <img src="/assets/logo.png" alt="" />
               </span>
-              <span>Ethify</span>
+              <span>Splixo</span>
             </a>
             <span className={`router-badge ${tunnel.localRouter.active ? "active" : ""}`}>
               ROUTER {tunnel.localRouter.active ? "ON" : "OFF"}
@@ -1647,7 +2146,7 @@ function App() {
             { label: "Torrents", items: [["Add Torrent", "add-torrent"], ["Resume All", "resume-all"], ["Pause All", "pause-all"]] },
             { label: "View", items: [["All Transfers", "downloads"], ["System-wide Router", "system"], ["Torrents", "torrents"]] },
             { label: "Options", items: [["Network / Diagnostics", "network-diagnostics"], ["Browser Integration", "browser-integration"], ["Speed Limiter", "settings"], ["Settings", "settings"]] },
-            { label: "Help", items: [["About Ethify", "about"]] },
+            { label: "Help", items: [["About Splixo", "about"]] },
           ].map((menu) => (
             <div className="desktop-menu" key={menu.label}>
               <button
@@ -1690,6 +2189,7 @@ function App() {
                   aria-label="Download URL"
                   autoFocus
                   onChange={(event) => {
+                    urlInputEdited.current = true;
                     setUrl(event.target.value);
                     setAddDialogError("");
                   }}
@@ -1752,30 +2252,114 @@ function App() {
 
       {downloadDialog && (
         <div className="download-confirm-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setDownloadDialog(undefined);
+          if (event.target === event.currentTarget && !downloadConfirmBusy) setDownloadDialog(undefined);
         }}>
-          <section className="download-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="download-confirm-title">
+          <section className="download-confirm-modal download-details-modal" role="dialog" aria-modal="true" aria-labelledby="download-confirm-title">
             <div className="download-confirm-heading">
               <div>
-                <p className="eyebrow">ADD URL</p>
-                <h2 id="download-confirm-title">{downloadDialog.name}</h2>
+                <h2 id="download-confirm-title">Download details</h2>
+                <p className="download-source" title={downloadDialog.url}>{new URL(downloadDialog.url).host}{new URL(downloadDialog.url).pathname}</p>
               </div>
-              <button className="quiet-button" onClick={() => setDownloadDialog(undefined)} type="button">Close</button>
+              <button className="quiet-button" disabled={downloadConfirmBusy} onClick={() => setDownloadDialog(undefined)} type="button">Close</button>
             </div>
-            <dl className="download-confirm-grid">
-              <div><dt>Detected size</dt><dd>{downloadDialog.size > 0 ? fileSize(downloadDialog.size) : "Unknown"}</dd></div>
-              <div><dt>Resume support</dt><dd>{downloadDialog.supportsRange ? "Byte ranges supported" : "Single-stream fallback"}</dd></div>
-              <div><dt>Save folder</dt><dd>
-                <select value={downloadSaveFolder} onChange={(event) => setDownloadSaveFolder(event.target.value)}>
-                  <option>Downloads</option><option>Programs</option><option>Videos</option>
-                  <option>Compressed</option><option>Music</option><option>Documents</option>
+            <div className="download-details-fields">
+              <label className="download-details-field">
+                <span>File name</span>
+                <input
+                  autoFocus
+                  onChange={(event) => setDownloadDialog({ ...downloadDialog, name: event.target.value })}
+                  value={downloadDialog.name}
+                />
+              </label>
+              <label className="download-details-field">
+                <span>Category</span>
+                <select disabled={downloadConfirmBusy} onChange={(event) => changeDownloadCategory(event.target.value)} value={downloadDialog.category}>
+                  {downloadCategories.map((category) => <option key={category} value={category}>{category}</option>)}
                 </select>
-              </dd></div>
-              <div><dt>Adapters</dt><dd>{selectedNetworks.map((network) => network.name).join(", ")}</dd></div>
+              </label>
+              <label className="download-details-field">
+                <span>Save to</span>
+                <span className="download-directory-control">
+                  <input
+                    disabled={downloadConfirmBusy}
+                    onChange={(event) => setDownloadDialog({ ...downloadDialog, outputDirectory: event.target.value })}
+                    value={downloadDialog.outputDirectory}
+                  />
+                  <button className="quiet-button" disabled={downloadConfirmBusy} onClick={() => void browseDownloadDirectory()} type="button">Browse</button>
+                </span>
+              </label>
+              <label className="download-remember-folder">
+                <input checked={rememberDownloadDirectory} onChange={(event) => setRememberDownloadDirectory(event.target.checked)} type="checkbox" />
+                <span>Remember this folder for {downloadDialog.category}</span>
+              </label>
+            </div>
+            <dl className="download-details-meta">
+              <div><dt>Size</dt><dd>{downloadDialog.size > 0 ? fileSize(downloadDialog.size) : "Unknown"}</dd></div>
+              <div><dt>Resume</dt><dd>{downloadDialog.supportsRange ? "Supported" : "Single stream"}</dd></div>
+              <div><dt>Networks</dt><dd>{selectedNetworks.map((network) => network.name).join(", ")}</dd></div>
             </dl>
+            {downloadDialogError && <p className="download-details-error" role="alert">{downloadDialogError}</p>}
             <div className="download-confirm-actions">
-              <button className="quiet-button" onClick={() => void confirmDownload(true)} type="button">Download Later</button>
-              <button className="primary-button" onClick={() => void confirmDownload(false)} type="button">Start Now</button>
+              <button className="quiet-button" disabled={downloadConfirmBusy} onClick={() => setDownloadDialog(undefined)} type="button">Cancel</button>
+              <div>
+                <button className="quiet-button" disabled={downloadConfirmBusy || !downloadDialog.name.trim() || !downloadDialog.outputDirectory.trim()} onClick={() => void confirmDownload(true)} type="button">
+                  {downloadConfirmBusy ? "Starting..." : "Download later"}
+                </button>
+                <button className="primary-button" disabled={downloadConfirmBusy || !downloadDialog.name.trim() || !downloadDialog.outputDirectory.trim()} onClick={() => void confirmDownload(false)} type="button">
+                  {downloadConfirmBusy ? "Starting..." : "Start now"}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {duplicateDownloadPrompt && (
+        <div className="download-confirm-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setDuplicateDownloadPrompt(undefined);
+        }} role="presentation">
+          <section className="download-confirm-modal duplicate-download-modal" role="dialog" aria-modal="true" aria-labelledby="duplicate-download-title">
+            <div className="download-confirm-heading">
+              <div>
+                <h2 id="duplicate-download-title">This download may already exist</h2>
+                <p className="download-source" title={duplicateDownloadPrompt.incoming.name}>{duplicateDownloadPrompt.incoming.name}</p>
+              </div>
+              <button className="quiet-button" onClick={() => setDuplicateDownloadPrompt(undefined)} type="button">Close</button>
+            </div>
+            <p className="duplicate-download-explainer">
+              Splixo found a transfer with the same URL or matching filename and size. Choose an existing transfer or save another copy.
+            </p>
+            <div className="duplicate-download-list">
+              {duplicateDownloadPrompt.matches.map((match) => {
+                const canResume = match.canResume && (match.state === "paused" || match.state === "failed");
+                const canRefresh = canResume && match.source !== duplicateDownloadPrompt.incoming.url;
+                return (
+                  <article className="duplicate-download-match" key={match.id}>
+                    <div className="duplicate-download-match-info">
+                      <strong>{match.name}</strong>
+                      <span>{match.state} · {fileSize(match.downloaded)} of {fileSize(match.size)}</span>
+                      <span title={match.location}>{match.location}</span>
+                    </div>
+                    <div className="duplicate-download-match-actions">
+                      <button className="quiet-button" onClick={() => chooseDuplicateAction(match, canResume ? "resume" : "view")} type="button">
+                        {canResume ? "Resume existing" : "View existing"}
+                      </button>
+                      {canRefresh && (
+                        <button className="quiet-button" onClick={() => chooseDuplicateAction(match, "refresh")} type="button">
+                          Update URL & resume
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            <p className="refresh-address-note">
+              Another copy gets a new filename; existing files and partial progress are kept.
+            </p>
+            <div className="download-confirm-actions">
+              <button className="quiet-button" onClick={() => setDuplicateDownloadPrompt(undefined)} type="button">Cancel</button>
+              <button className="primary-button" onClick={downloadAnotherCopy} type="button">Download another copy</button>
             </div>
           </section>
         </div>
@@ -1792,13 +2376,52 @@ function App() {
               <span>Replacement HTTP(S) URL</span>
               <input autoFocus onChange={(event) => setRefreshAddressDialog({ ...refreshAddressDialog, url: event.target.value })} required type="url" value={refreshAddressDialog.url} />
             </label>
-            <p className="refresh-address-note">Ethify verifies the file size and server validator before resuming the existing partial download.</p>
+            <p className="refresh-address-note">Splixo verifies the file size and server validator before resuming the existing partial download.</p>
             <div className="download-confirm-actions">
               <button className="primary-button" disabled={selectedNetworks.length === 0} type="submit">Verify &amp; Resume</button>
             </div>
           </form>
         </div>
       )}
+      {movingTransfer && (() => {
+        const task = movingTransfer.kind === "downloads"
+          ? downloadTasks.find((item) => item.id === movingTransfer.id)
+          : torrentTasks.find((item) => item.id === movingTransfer.id);
+        if (!task) return null;
+        return (
+          <div className="download-confirm-backdrop" onMouseDown={(event) => {
+            if (!moveBusy && event.target === event.currentTarget) setMovingTransfer(undefined);
+          }} role="presentation">
+            <section aria-labelledby="move-transfer-title" aria-modal="true" className="download-confirm-modal move-transfer-modal" role="dialog">
+              <div className="download-confirm-heading">
+                <div><p className="eyebrow">MOVE TRANSFER</p><h2 id="move-transfer-title">{task.name}</h2></div>
+                <button className="quiet-button" disabled={moveBusy} onClick={() => setMovingTransfer(undefined)} type="button">Close</button>
+              </div>
+              {["downloading", "metadata"].includes(task.state) && (
+                <p className="refresh-address-note">
+                  {task.canResume || movingTransfer.kind === "torrents"
+                    ? "Splixo will pause this transfer while moving its files, then resume it automatically."
+                    : "Splixo will pause this download to move its file. This transfer cannot resume automatically."}
+                </p>
+              )}
+              <label className="refresh-address-field">
+                <span>Destination folder</span>
+                <span className="download-directory-control">
+                  <input disabled={moveBusy} onChange={(event) => setMoveDestination(event.target.value)} value={moveDestination} />
+                  <button className="quiet-button" disabled={moveBusy} onClick={() => void browseMoveDestination()} type="button">Browse</button>
+                </span>
+              </label>
+              {moveError && <p className="transfer-form-error" role="alert">{moveError}</p>}
+              <div className="download-confirm-actions">
+                <button className="quiet-button" disabled={moveBusy} onClick={() => setMovingTransfer(undefined)} type="button">Cancel</button>
+                <button className="primary-button" disabled={moveBusy || !moveDestination.trim()} onClick={() => void moveTransfer()} type="button">
+                  {moveBusy ? "Moving..." : "Move"}
+                </button>
+              </div>
+            </section>
+          </div>
+        );
+      })()}
       {propertiesTarget && (() => {
         const task = propertiesTarget.kind === "downloads"
           ? downloadTasks.find((item) => item.id === propertiesTarget.id)
@@ -1826,27 +2449,30 @@ function App() {
         );
       })()}
       {removeTarget && (() => {
-        const task = removeTarget.kind === "downloads"
-          ? downloadTasks.find((item) => item.id === removeTarget.id)
-          : torrentTasks.find((item) => item.id === removeTarget.id);
-        if (!task) return null;
+        const tasks = removeTarget.ids
+          .map((id) => removeTarget.kind === "downloads"
+            ? downloadTasks.find((item) => item.id === id)
+            : torrentTasks.find((item) => item.id === id))
+          .filter((task): task is NonNullable<typeof task> => Boolean(task));
+        if (tasks.length === 0) return null;
         return (
           <div className="download-confirm-backdrop" onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setRemoveTarget(undefined);
+            if (!removeBusy && event.target === event.currentTarget) setRemoveTarget(undefined);
           }} role="presentation">
             <section aria-labelledby="remove-transfer-title" aria-modal="true" className="download-confirm-modal remove-confirm-modal" role="dialog">
               <div className="download-confirm-heading">
-                <div><p className="eyebrow">REMOVE TRANSFER</p><h2 id="remove-transfer-title">{task.name}</h2></div>
-                <button className="quiet-button" onClick={() => setRemoveTarget(undefined)} type="button">Close</button>
+                <div><p className="eyebrow">REMOVE {tasks.length === 1 ? "TRANSFER" : `${tasks.length} TRANSFERS`}</p><h2 id="remove-transfer-title">{tasks.length === 1 ? tasks[0].name : `${tasks.length} selected transfers`}</h2></div>
+                <button className="quiet-button" disabled={removeBusy} onClick={() => setRemoveTarget(undefined)} type="button">Close</button>
               </div>
-              <label className="remove-delete-files"><input checked={deleteTransferFiles} onChange={(event) => setDeleteTransferFiles(event.target.checked)} type="checkbox" /><span>Also delete downloaded files from disk</span></label>
+              <label className="remove-delete-files"><input checked={deleteTransferFiles} disabled={removeBusy} onChange={(event) => setDeleteTransferFiles(event.target.checked)} type="checkbox" /><span>Also delete downloaded files from disk</span></label>
               <p className="refresh-address-note">Partial data and resume information will be removed. Completed files are kept unless deletion is selected.</p>
+              {removeBusy && <p className="transfer-removal-progress" role="status">Removing transfers… {removeProgress} of {removeTarget.ids.length}</p>}
+              {removeDialogError && <p className="transfer-form-error" role="alert">{removeDialogError}</p>}
               <div className="download-confirm-actions">
-                <button className="quiet-button" onClick={() => setRemoveTarget(undefined)} type="button">Cancel</button>
-                <button className="primary-button danger" onClick={async () => {
-                  await stopTransfer(removeTarget.kind, removeTarget.id, deleteTransferFiles);
-                  setRemoveTarget(undefined);
-                }} type="button">Remove</button>
+                <button className="quiet-button" disabled={removeBusy} onClick={() => setRemoveTarget(undefined)} type="button">Cancel</button>
+                <button className="primary-button danger" disabled={removeBusy} onClick={() => void confirmRemoveTransfers(tasks)} type="button">
+                  {removeBusy ? `Removing ${removeProgress}/${removeTarget.ids.length}…` : `Remove ${tasks.length === 1 ? "" : `${tasks.length} transfers`}`}
+                </button>
               </div>
             </section>
           </div>
@@ -1981,13 +2607,33 @@ function App() {
               ) : (
                 <button className="toolbar-button" onClick={openAddURLDialog} type="button"><Icon name="plus" size={18} /><span>Add URL</span></button>
               )}
-              <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent?.canResume : !selectedDownload?.canResume} onClick={() => activeTab === "torrents" ? selectedTorrent && void resumeTorrent(selectedTorrent.id) : selectedDownload && void resumeDownload(selectedDownload.id)} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
-              <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
-              <button className="toolbar-button danger" disabled={activeTab === "torrents" ? !selectedTorrent || !["metadata", "downloading"].includes(selectedTorrent.state) : !selectedDownload || !["downloading", "cancelling"].includes(selectedDownload.state)} onClick={() => activeTab === "torrents" ? selectedTorrent && void cancelTorrent(selectedTorrent.id) : selectedDownload && void cancelDownload(selectedDownload.id)} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
-              <button className="toolbar-button" disabled={activeTab === "torrents" ? !selectedTorrent : !selectedDownload} onClick={() => {
-                setDeleteTransferFiles(false);
-                if (activeTab === "torrents" && selectedTorrent) setRemoveTarget({ kind: "torrents", id: selectedTorrent.id });
-                if (activeTab === "downloads" && selectedDownload) setRemoveTarget({ kind: "downloads", id: selectedDownload.id });
+              <button className="toolbar-button" disabled={!canResumeSelection} onClick={() => {
+                for (const task of toolbarSelection) {
+                  if (!task.canResume) continue;
+                  if (toolbarTransferKind === "torrents") void resumeTorrent(task.id);
+                  else void resumeDownload(task.id);
+                }
+              }} type="button"><Icon name="play" size={18} /><span>Resume</span></button>
+              <button className="toolbar-button" disabled={!canPauseSelection} onClick={() => {
+                for (const task of toolbarSelection) {
+                  if (toolbarTransferKind === "torrents") {
+                    if (["metadata", "downloading"].includes(task.state)) void cancelTorrent(task.id);
+                  } else if (["downloading", "cancelling"].includes(task.state)) {
+                    void cancelDownload(task.id);
+                  }
+                }
+              }} type="button"><Icon name="pause" size={18} /><span>Pause</span></button>
+              <button className="toolbar-button danger" disabled={!canPauseSelection} onClick={() => {
+                for (const task of toolbarSelection) {
+                  if (toolbarTransferKind === "torrents") {
+                    if (["metadata", "downloading"].includes(task.state)) void cancelTorrent(task.id);
+                  } else if (["downloading", "cancelling"].includes(task.state)) {
+                    void cancelDownload(task.id);
+                  }
+                }
+              }} type="button"><Icon name="stop" size={18} /><span>Stop</span></button>
+              <button className="toolbar-button" disabled={toolbarSelection.length === 0} onClick={() => {
+                requestRemoveTransfers(toolbarTransferKind, toolbarSelection.map((task) => task.id));
               }} type="button"><Icon name="remove" size={18} /><span>Remove</span></button>
               <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="up" size={18} /><span>Up</span></button>
               <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="down" size={18} /><span>Down</span></button>
@@ -2195,7 +2841,7 @@ function App() {
           {systemTraffic.supported && tunnel.localRouter.platform === "linux"
             ? "Speeds include all apps and show actual traffic per adapter. The Linux router routes IPv4 flows over physical adapters; system-wide routing requires root or CAP_NET_ADMIN plus CAP_NET_RAW."
             : systemTraffic.supported && tunnel.localRouter.available
-              ? "Speeds include all apps and show actual traffic per adapter. Ethify routes separate connections across links; one connection is never split. Each router cap is shared by upload and download on that adapter and only limits traffic routed through Wintun."
+              ? "Speeds include all apps and show actual traffic per adapter. Splixo routes separate connections across links; one connection is never split. Each router cap is shared by upload and download on that adapter and only limits traffic routed through Wintun."
             : systemTraffic.supported
               ? "Speeds include all apps and show actual traffic per adapter. Multi-adapter downloads and torrents can use separate connections across selected links; the system-wide Wintun router is Windows-only."
               : "System-wide adapter meters are unavailable on this platform."}
@@ -2205,7 +2851,11 @@ function App() {
         )}
         {links.length < 2 && (
           <p className="notice" role="status">
-            Ethify needs at least two active IPv4 adapters to route traffic across multiple links. Connect another adapter and refresh.
+            {tunnel.localRouter.platform === "windows"
+              ? links.length === 0
+                ? "Connect one active IPv4 adapter to start the Master Router. Additional adapters are added automatically for new connections."
+                : "The Master Router can run on this adapter now; additional adapters are added automatically for new connections when they connect."
+              : "Splixo needs at least one active IPv4 adapter to start routing. Connect a second adapter to distribute new connections across links."}
           </p>
         )}
       </section>
@@ -2217,7 +2867,7 @@ function App() {
             <div className="browser-integration-heading">
               <div>
                 <h2>Windows Firewall</h2>
-                <p>Adds inbound and outbound allow rules scoped to this Ethify executable. Administrator approval may be requested.</p>
+                <p>Adds inbound and outbound allow rules scoped to this Splixo app. Administrator approval may be requested.</p>
               </div>
             </div>
             <div className="firewall-setup-controls">
@@ -2242,7 +2892,7 @@ function App() {
             <div className="browser-integration-heading">
               <div>
                 <h2>Automatic browser downloads</h2>
-                <p>Load Ethify's unpacked extension, then register its ID for the current Windows user.</p>
+                <p>Load Splixo's unpacked extension, then register its ID for the current Windows user.</p>
               </div>
               <span
                 aria-live="polite"
@@ -2284,7 +2934,7 @@ function App() {
               <p className="browser-integration-note">The host is registered. Brave must have the unpacked extension enabled; status updates when it checks in.</p>
             )}
             {browserIntegration.supported && (
-              <p className="browser-integration-note">Registration is per-user and does not require Administrator privileges. Ethify registers the native host with Brave, Chrome, and Edge.</p>
+              <p className="browser-integration-note">Registration is per-user and does not require Administrator privileges. Splixo registers the native host with Brave, Chrome, and Edge.</p>
             )}
           </section>
         </div>
@@ -2333,7 +2983,7 @@ function App() {
             </button>
           </div>
           <p className="proxy-scope-note">
-            Applies to apps that honor Windows proxy settings. Ethify does not install a packet-divert driver or transparently hook game sockets; direct per-app interception is not supported.
+            Applies to apps that honor Windows proxy settings. Splixo does not install a packet-divert driver or transparently hook game sockets; direct per-app interception is not supported.
           </p>
           {systemProxy.lastError && <p className="proxy-error">{systemProxy.lastError}</p>}
           {localProxy.running && localProxy.adapters.length > 0 && (
@@ -2373,7 +3023,7 @@ function App() {
             <span className="optional-tag">{localProxy.running ? "READY" : "START PROXY FIRST"}</span>
           </div>
           <p>
-            Launches an app with HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY pointed at Ethify.
+            Launches an app with HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY pointed at Splixo.
             Environment proxy settings only work in apps that honor them; Steam may ignore them.
           </p>
           <div className="proxy-launch-controls">
@@ -2434,7 +3084,7 @@ function App() {
           <h2>Torrent queue</h2>
           <span className="optional-tag">{activeTorrentCount} ACTIVE</span>
         </div>
-        <p>Manage peer downloads across selected adapters. Ethify does not seed or upload torrent content.</p>
+        <p>Manage peer downloads across selected adapters. Splixo does not seed or upload torrent content.</p>
         <div className="transfer-summary-grid">
           <div><small>QUEUE DOWNLOAD</small><strong>{speed(torrentDownloadSpeed)}</strong></div>
           <div><small>QUEUE UPLOAD</small><strong>{speed(torrentUploadSpeed)}</strong></div>
@@ -2443,7 +3093,20 @@ function App() {
           <div><small>TOTAL SYSTEM ↑</small><strong>{speed(systemUploadSpeed)}</strong></div>
         </div>
         {notice && !addDialog && <p className="notice" role="status">{notice}</p>}
-        <div className="transfer-table-wrap">
+        <div className="transfer-selection-bar" aria-live="polite">
+          <span>{visibleTorrentSelectionCount} of {sortedTorrentTasks.length} visible selected</span>
+          <small className="transfer-selection-hint">↑/↓ move · Shift extends · Ctrl/Cmd+A all · Delete remove</small>
+          <button className="quiet-button" disabled={sortedTorrentTasks.length === 0 || visibleTorrentSelectionCount === sortedTorrentTasks.length} onClick={() => selectVisibleTransfers("torrents", true)} type="button">Select all visible</button>
+          <button className="quiet-button" disabled={visibleTorrentSelectionCount === 0} onClick={() => selectVisibleTransfers("torrents", false)} type="button">Clear</button>
+          <button className="quiet-button danger" disabled={visibleTorrentSelectionCount === 0} onClick={() => requestRemoveTransfers("torrents", sortedTorrentTasks.filter((task) => selectedTorrentIds.has(task.id)).map((task) => task.id))} type="button">Remove selected</button>
+        </div>
+        <div
+          aria-label="Torrent transfers. Click a row to focus the list; use Up and Down to navigate and Shift+Up or Down to extend selection. Use row checkboxes, Ctrl or Cmd+click, or Shift+click to select multiple. Ctrl or Cmd+A selects all visible rows; Delete opens remove options."
+          className="transfer-table-wrap"
+          onKeyDown={(event) => handleTransferListKeyDown("torrents", event)}
+          role="group"
+          tabIndex={0}
+        >
           <table className="transfer-table torrent-table">
             <thead><tr>
               {tableHeading("Name", "name", "torrent-name")}
@@ -2460,13 +3123,25 @@ function App() {
               {sortedTorrentTasks.map((task) => {
                 return (
                   <tr
-                    className={selectedTorrent?.id === task.id ? "selected" : ""}
+                    aria-selected={selectedTorrentIds.has(task.id)}
+                    className={selectedTorrentIds.has(task.id) ? "selected" : ""}
+                    data-transfer-id={task.id}
                     key={task.id}
-                    onClick={() => setSelectedTorrentId(task.id)}
+                    onClick={(event) => selectTransferRow("torrents", task.id, event)}
                     onContextMenu={(event) => showTransferContextMenu(event, "torrents", task.id)}
+                    onDoubleClick={(event) => openTransferProperties("torrents", task.id, event)}
                   >
                     <td>
-                      <button className="transfer-name" onClick={() => setSelectedTorrentId(task.id)} type="button">{task.name || "Fetching metadata"}</button>
+                      <input
+                        aria-label={`Select ${task.name || "torrent"}`}
+                        checked={selectedTorrentIds.has(task.id)}
+                        className="transfer-row-checkbox"
+                        onChange={(event) => setTransferChecked("torrents", task.id, event.target.checked)}
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        type="checkbox"
+                      />
+                      <button className="transfer-name" type="button">{task.name || "Fetching metadata"}</button>
                       {task.error && <small className="download-error">{task.error}</small>}
                     </td>
                     <td>{fileSize(task.size)}</td>
@@ -2541,7 +3216,7 @@ function App() {
       </div>
 
       <div className="downloads-panel downloads-queue-panel">
-      <section className="speed-card" aria-label="Ethify managed transfer speed">
+      <section className="speed-card" aria-label="Splixo managed transfer speed">
         <div className="speed-summary">
           <div className="link-speeds">
             {links.map((link) => (
@@ -2653,7 +3328,9 @@ function App() {
             {download?.state === "downloading" && (
               <button className="quiet-button danger" onClick={() => void cancelDownload()}>Pause</button>
             )}
-            <span className="save-location">Saves to Downloads</span>
+            <span className="save-location" title={download?.location || downloadLocation}>
+              Saves to {download?.location || downloadLocation || "default location"}
+            </span>
           </div>
         </div>
 
@@ -2710,6 +3387,14 @@ function App() {
       </section>
 
         <section className="transfer-queue" aria-label="Download queue">
+          <div className="download-location-setting">
+            <div>
+              <small>DEFAULT DOWNLOAD LOCATION</small>
+              <strong title={downloadLocation}>{downloadLocation || "Loading…"}</strong>
+              <span>New downloads use this folder; remembered category folders still take priority.</span>
+            </div>
+            <button className="quiet-button" onClick={() => void changeDefaultDownloadLocation()} type="button">Change folder</button>
+          </div>
           <div className="transfer-queue-heading">
             <div><p className="eyebrow">DOWNLOAD MANAGER</p><h2>All downloads</h2></div>
             <span>{activeDownloadCount} active · {downloadTasks.length} total</span>
@@ -2720,7 +3405,20 @@ function App() {
             <div><small>TOTAL SYSTEM ↓</small><strong>{speed(systemDownloadSpeed)}</strong></div>
             <div><small>TOTAL SYSTEM ↑</small><strong>{speed(systemUploadSpeed)}</strong></div>
           </div>
-          <div className="transfer-table-wrap">
+          <div className="transfer-selection-bar" aria-live="polite">
+            <span>{visibleDownloadSelectionCount} of {sortedDownloadTasks.length} visible selected</span>
+            <small className="transfer-selection-hint">↑/↓ move · Shift extends · Ctrl/Cmd+A all · Delete remove</small>
+            <button className="quiet-button" disabled={sortedDownloadTasks.length === 0 || visibleDownloadSelectionCount === sortedDownloadTasks.length} onClick={() => selectVisibleTransfers("downloads", true)} type="button">Select all visible</button>
+            <button className="quiet-button" disabled={visibleDownloadSelectionCount === 0} onClick={() => selectVisibleTransfers("downloads", false)} type="button">Clear</button>
+            <button className="quiet-button danger" disabled={visibleDownloadSelectionCount === 0} onClick={() => requestRemoveTransfers("downloads", sortedDownloadTasks.filter((task) => selectedDownloadIds.has(task.id)).map((task) => task.id))} type="button">Remove selected</button>
+          </div>
+          <div
+            aria-label="Download transfers. Click a row to focus the list; use Up and Down to navigate and Shift+Up or Down to extend selection. Use row checkboxes, Ctrl or Cmd+click, or Shift+click to select multiple. Ctrl or Cmd+A selects all visible rows; Delete opens remove options."
+            className="transfer-table-wrap"
+            onKeyDown={(event) => handleTransferListKeyDown("downloads", event)}
+            role="group"
+            tabIndex={0}
+          >
             <table className="transfer-table download-table">
               <thead><tr>
                 {tableHeading("File name", "name", "download-name")}
@@ -2736,13 +3434,27 @@ function App() {
                 {sortedDownloadTasks.map((task) => {
                   return (
                     <tr
-                      className={selectedDownload?.id === task.id ? "selected" : ""}
+                      aria-selected={selectedDownloadIds.has(task.id)}
+                      className={selectedDownloadIds.has(task.id) ? "selected" : ""}
+                      data-transfer-id={task.id}
                       key={task.id}
-                      onClick={() => setSelectedDownloadId(task.id)}
+                      onClick={(event) => selectTransferRow("downloads", task.id, event)}
                       onContextMenu={(event) => showTransferContextMenu(event, "downloads", task.id)}
+                      onDoubleClick={(event) => openTransferProperties("downloads", task.id, event)}
                     >
                       <td>
-                        <button className="transfer-name" onClick={() => setSelectedDownloadId(task.id)} type="button">{task.name}</button>
+                        <input
+                          aria-label={`Select ${task.name || "unnamed download"}`}
+                          checked={selectedDownloadIds.has(task.id)}
+                          className="transfer-row-checkbox"
+                          onChange={(event) => setTransferChecked("downloads", task.id, event.target.checked)}
+                          onClick={(event) => event.stopPropagation()}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                          type="checkbox"
+                        />
+                        <button className="transfer-name" title={task.name || "Unnamed download"} type="button">
+                          {task.name || "Unnamed download"}
+                        </button>
                         {task.error && <small className="download-error">{task.error}</small>}
                       </td>
                       <td>{fileSize(task.size)}</td>
@@ -2777,7 +3489,7 @@ function App() {
       <footer className="app-footer">
         <span>Downloads combine active adapters only when the server supports HTTP byte ranges.</span>
         <span>The local router distributes separate IPv4 flows, not a single Steam connection; IPv6 traffic is not routed through it.</span>
-        <span>Ethify · Owned by A2L · Made by A2L</span>
+        <span>Splixo · Owned by A2L · Made by A2L</span>
       </footer>
       {contextMenu && (
         <div
@@ -2793,11 +3505,12 @@ function App() {
             if (!task) return null;
             const active = ["downloading", "metadata", "cancelling", "resuming"].includes(task.state);
             return [
-              ["Open File", "open", task.state !== "completed" && task.downloaded === 0],
+              ["Open File", "open", contextMenu.kind === "downloads" ? task.state !== "completed" : task.downloaded === 0],
               ["Open Containing Folder", "folder", false],
               ["Resume", "resume", !task.canResume],
               ["Pause", "pause", !active],
               ["Stop", "stop", !active],
+              ["Move...", "move", ["cancelling", "moving", "resuming"].includes(task.state)],
               ["Move Up in Queue", "move-up", true],
               ["Move Down in Queue", "move-down", true],
               ["Refresh URL", "refresh", contextMenu.kind !== "downloads" || !["paused", "failed"].includes(task.state)],
@@ -2810,6 +3523,7 @@ function App() {
                 key={String(action)}
                 onClick={() => void runContextAction(String(action))}
                 role="menuitem"
+                title={disabled && action === "open" && contextMenu.kind === "downloads" ? "Available after the download completes" : undefined}
                 type="button"
               >{label}</button>
             ));
@@ -2899,7 +3613,7 @@ function App() {
         <span>{activeDownloadCount + activeTorrentCount} active transfers</span>
         <span>DHT {desktopStatus.dhtNodes > 0 ? `${desktopStatus.dhtNodes} nodes` : "waiting"}</span>
         <span>Limits per adapter</span>
-        <span>Ethify: ↓ {meterSpeed(ethifyDownloadSpeed)} | ↑ {meterSpeed(ethifyUploadSpeed)}</span>
+        <span>Splixo: ↓ {meterSpeed(ethifyDownloadSpeed)} | ↑ {meterSpeed(ethifyUploadSpeed)}</span>
         <span className="status-disk">Free {fileSize(desktopStatus.freeBytes)}</span>
       </footer>
     </main>

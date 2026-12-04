@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Ethify Download Catcher</title>
+    <title>Splixo Download Catcher</title>
     <style>
       body {
         width: 280px;
@@ -19,20 +19,25 @@
       input { accent-color: #20d68e; }
       .filter { display: grid; gap: 6px; margin-top: 12px; }
       .filter input { width: 100%; padding: 8px; border: 1px solid #334154; border-radius: 6px; color: #e3ebf4; background: #0c121c; font: inherit; }
+      textarea { width: 100%; min-height: 54px; resize: vertical; padding: 8px; border: 1px solid #334154; border-radius: 6px; color: #e3ebf4; background: #0c121c; font: inherit; }
       button { padding: 8px 11px; border: 0; border-radius: 6px; color: #08120e; background: #20d68e; font-weight: 700; cursor: pointer; }
       #status { min-height: 34px; margin-bottom: 0; font-size: 11px; }
     </style>
   </head>
   <body>
-    <h1>Ethify Download Catcher</h1>
-    <p>Ethify captures matching browser downloads and detected media streams. Cookies are sent only to the local Ethify service.</p>
+    <h1>Splixo Download Catcher</h1>
+    <p>When enabled, Splixo takes over matching browser downloads using the URL and browser request details. It forwards cached Cookie, Referer, Authorization, and User-Agent headers to the download source. Hold Alt while starting a download to let Brave handle it. Dynamic links may briefly start in Brave before the fallback handoff.</p>
     <label><input id="enabled" type="checkbox"> Catch browser downloads</label>
     <label class="filter">
       <span>File extensions (* = all)</span>
       <input id="extensions" type="text" aria-label="Allowed file extensions">
     </label>
+    <label class="filter">
+      <span>Excluded sites (comma-separated)</span>
+      <textarea id="excluded-sites" aria-label="Excluded sites"></textarea>
+    </label>
     <button id="save" type="button">Save filter</button>
-    <p id="status" role="status">Hold Alt while starting a browser download to bypass Ethify. Use * to catch every file type.</p>
+    <p id="status" role="status">Hold Alt while starting a browser download to bypass Splixo. Use * to catch every file type.</p>
     <script src="popup.js"></script>
   </body>
 </html>

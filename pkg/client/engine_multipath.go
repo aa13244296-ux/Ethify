@@ -38,6 +38,17 @@ type multipathState struct {
 	groupHash      uint32
 	nextPath       atomic.Uint32
 	nextSeq        atomic.Uint32
+	reconnectSpecs []multipathReconnectSpec
+}
+
+type multipathReconnectSpec struct {
+	localAddr      netip.Addr
+	interfaceIndex int
+	relayEndpoint  string
+	psk            []byte
+	clientID       uint64
+	expectedIP     netip.Addr
+	groupID        [protocol.DualGroupIDLen]byte
 }
 
 func validateMultipathAddresses(addresses []string) ([]netip.Addr, error) {
@@ -242,6 +253,99 @@ func (e *Engine) multipathHealthError(now time.Time) string {
 	return ""
 }
 
+// pruneMultipathPaths removes stale alternative sockets but leaves the primary
+// relay session untouched. The reconnect specs remain available for the next
+// successful adapter enumeration.
+func (e *Engine) pruneMultipathPaths(now time.Time) []multipathPath {
+	if e.multipath == nil {
+		return nil
+	}
+	e.multipath.mu.Lock()
+	active := make([]multipathPath, 0, len(e.multipath.paths))
+	removed := make([]multipathPath, 0, len(e.multipath.paths))
+	for _, path := range e.multipath.paths {
+		stale := path.health == nil
+		if path.health != nil {
+			last := path.health.lastAuthenticatedPacket.Load()
+			stale = last == 0 || now.Sub(time.Unix(0, last)) > 10*time.Second
+		}
+		if stale {
+			removed = append(removed, path)
+			continue
+		}
+		active = append(active, path)
+	}
+	e.multipath.paths = active
+	e.multipath.mu.Unlock()
+	for _, path := range removed {
+		closeMultipathPath(path)
+	}
+	return removed
+}
+
+// reconcileMultipathPaths reopens alternative sessions for adapters that have
+// returned. It never disconnects or replaces the primary relay session.
+func (e *Engine) reconcileMultipathPaths() {
+	if e.multipath == nil {
+		return
+	}
+	networks, err := ListDownloadNetworks()
+	if err != nil {
+		return
+	}
+	available := make(map[netip.Addr]int, len(networks))
+	for _, network := range networks {
+		address, err := netip.ParseAddr(network.Address)
+		if err == nil {
+			available[address] = network.InterfaceIndex
+		}
+	}
+	e.multipath.mu.RLock()
+	specs := append([]multipathReconnectSpec(nil), e.multipath.reconnectSpecs...)
+	existing := make(map[netip.Addr]struct{}, len(e.multipath.paths))
+	for _, path := range e.multipath.paths {
+		existing[path.localAddr] = struct{}{}
+	}
+	e.multipath.mu.RUnlock()
+	for _, spec := range specs {
+		if _, ok := existing[spec.localAddr]; ok {
+			continue
+		}
+		interfaceIndex, ok := available[spec.localAddr]
+		if !ok {
+			continue
+		}
+		path, err := openMultipathPath(
+			spec.relayEndpoint,
+			spec.psk,
+			spec.clientID,
+			spec.expectedIP,
+			spec.groupID,
+			spec.localAddr,
+			interfaceIndex,
+		)
+		if err != nil {
+			continue
+		}
+		e.multipath.mu.Lock()
+		alreadyPresent := false
+		for _, current := range e.multipath.paths {
+			if current.localAddr == spec.localAddr {
+				alreadyPresent = true
+				break
+			}
+		}
+		if alreadyPresent {
+			e.multipath.mu.Unlock()
+			closeMultipathPath(path)
+			continue
+		}
+		e.multipath.paths = append(e.multipath.paths, path)
+		e.multipath.mu.Unlock()
+		existing[spec.localAddr] = struct{}{}
+	}
+}
+
 func (e *Engine) closeMultipathPaths() []multipathPath {
 	if e.multipath == nil {
 		return nil
@@ -250,6 +354,7 @@ func (e *Engine) closeMultipathPaths() []multipathPath {
 	paths := e.multipath.paths
 	e.multipath.paths = nil
 	e.multipath.localAddresses = nil
+	e.multipath.reconnectSpecs = nil
 	e.multipath.groupID = [protocol.DualGroupIDLen]byte{}
 	e.multipath.groupHash = 0
 	e.multipath.mu.Unlock()

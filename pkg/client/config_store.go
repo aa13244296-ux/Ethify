@@ -23,6 +23,7 @@ type UserConfig struct {
 	RecentRelays      []string                      `json:"recentRelays,omitempty"`
 	GameServers       map[string][]GameServerRecord `json:"gameServers,omitempty"`
 	AdapterRateCaps   map[int]uint64                `json:"adapterRateCaps,omitempty"`
+	DownloadDirectory string                        `json:"downloadDirectory,omitempty"`
 }
 
 // GameServerRecord remembers one measured game-server endpoint (GearUP keeps a
@@ -56,7 +57,10 @@ func NewConfigStore(customPath string) *ConfigStore {
 			home, _ := os.UserHomeDir()
 			appData = filepath.Join(home, ".config")
 		}
+		guardFilesystemPath(appData)
 		path = resolveConfigPath(appData)
+	} else {
+		guardFilesystemPath(path)
 	}
 
 	cs := &ConfigStore{
@@ -140,6 +144,29 @@ func (cs *ConfigStore) SetAdapterRateCap(interfaceIndex int, bytesPerSecond uint
 	}
 	cs.mu.Unlock()
 	return cs.Save()
+}
+
+func (cs *ConfigStore) SetDownloadDirectory(directory string) error {
+	directory = strings.TrimSpace(directory)
+	if directory == "" || !filepath.IsAbs(directory) {
+		return fmt.Errorf("download location must be an absolute folder path")
+	}
+	directory = filepath.Clean(directory)
+	if err := os.MkdirAll(directory, 0755); err != nil {
+		return fmt.Errorf("create download location: %w", err)
+	}
+
+	cs.mu.Lock()
+	previous := cs.config.DownloadDirectory
+	cs.config.DownloadDirectory = directory
+	cs.mu.Unlock()
+	if err := cs.Save(); err != nil {
+		cs.mu.Lock()
+		cs.config.DownloadDirectory = previous
+		cs.mu.Unlock()
+		return fmt.Errorf("save download location: %w", err)
+	}
+	return nil
 }
 
 // SetNickname updates the gamer nickname and persists to disk.

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Ethify
+Name=Splixo
 GenericName=Internet Manager
 Comment=Manage downloads and network adapters
 Exec=/usr/bin/ethify-client

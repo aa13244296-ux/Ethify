@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify Ethify Go
+    name: Verify Splixo Go
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

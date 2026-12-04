@@ -121,7 +121,7 @@ jobs:
           cp scripts/ethify.desktop pack-linux/
           cp -r configs pack-linux/
           cp README.md LICENSE pack-linux/
-          tar -czvf release-artifacts/ethify-${TAG}-linux-amd64.tar.gz -C pack-linux .
+          tar -czvf release-artifacts/splixo-${TAG}-linux-amd64.tar.gz -C pack-linux .
 
           # ☁️ Linux Relay Server TAR.GZ
           mkdir -p pack-relay
@@ -129,7 +129,7 @@ jobs:
           cp scripts/install-relay.sh pack-relay/
           cp docker-compose.yml Dockerfile pack-relay/
           cp README.md LICENSE pack-relay/
-          tar -czvf release-artifacts/ethify-relay-${TAG}-linux-amd64.tar.gz -C pack-relay .
+          tar -czvf release-artifacts/splixo-relay-${TAG}-linux-amd64.tar.gz -C pack-relay .
 
       - name: Upload Linux release assets
         uses: actions/upload-artifact@v4
@@ -180,7 +180,7 @@ jobs:
           chmod +x "pack-darwin-${GOARCH}/ethify-client"
           cp -r configs "pack-darwin-${GOARCH}/"
           cp README.md LICENSE "pack-darwin-${GOARCH}/"
-          tar -czf "release-artifacts/ethify-${TAG}-darwin-${GOARCH}.tar.gz" -C "pack-darwin-${GOARCH}" .
+          tar -czf "release-artifacts/splixo-${TAG}-darwin-${GOARCH}.tar.gz" -C "pack-darwin-${GOARCH}" .
 
       - name: Upload macOS release asset
         uses: actions/upload-artifact@v4
@@ -224,14 +224,14 @@ jobs:
           $env:GOARCH = "amd64"
           $env:CGO_ENABLED = "0"
           go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\Ethify.exe" ./cmd/ethify-client
-          if ($LASTEXITCODE -ne 0) { throw "Ethify Windows build failed." }
+          if ($LASTEXITCODE -ne 0) { throw "Splixo Windows build failed." }
           Copy-Item README.md, LICENSE, assets\icon.ico -Destination $stage
           Copy-Item configs -Destination $stage -Recurse
           Copy-Item browser-extension -Destination $stage -Recurse
           Copy-Item pkg\client\wintun_amd64.dll -Destination "$stage\wintun.dll"
           Remove-Item Env:\GOOS, Env:\GOARCH, Env:\CGO_ENABLED -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path dist\installers | Out-Null
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\installers\Ethify-$env:VERSION-windows-x64.zip" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\installers\Splixo-$env:VERSION-windows-x64.zip" -Force
 
       - name: 📦 Install Inno Setup
         run: choco install innosetup --yes --no-progress
@@ -280,5 +280,5 @@ jobs:
             gh release upload "$TAG" dist/release/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" dist/release/* --repo "$GITHUB_REPOSITORY" \
-              --title "Ethify $TAG" --generate-notes --verify-tag
+              --title "Splixo $TAG" --generate-notes --verify-tag
           fi

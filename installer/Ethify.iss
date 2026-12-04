@@ -1,4 +1,4 @@
-#define AppName "Ethify"
+#define AppName "Splixo"
 #ifndef AppVersion
   #define AppVersion "1.2.0"
 #endif
@@ -11,11 +11,13 @@ AppId={{93C2A0A7-6E1B-4A4D-8DAE-3F111CC19B3C}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=A2L
-DefaultDirName={autopf}\Ethify
-DefaultGroupName=Ethify
-UninstallDisplayIcon={app}\Ethify.exe
+AppMutex=Splixo.exe
+CloseApplications=yes
+DefaultDirName={autopf}\Splixo
+DefaultGroupName=Splixo
+UninstallDisplayIcon={app}\Splixo.exe
 OutputDir=..\dist\installers
-OutputBaseFilename=Ethify-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=Splixo-{#AppVersion}-windows-x64-setup
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
@@ -32,23 +34,28 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{app}\Ethify.exe"
+Type: files; Name: "{app}\Splixo.exe"
+Type: files; Name: "{app}\EthifyNativeHost.exe"
+
 [Icons]
-Name: "{group}\Ethify"; Filename: "{app}\Ethify.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Ethify"; Filename: "{app}\Ethify.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\Splixo"; Filename: "{app}\Splixo.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Splixo"; Filename: "{app}\Splixo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ethify Firewall - Inbound"" dir=in action=allow program=""{app}\Ethify.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ethify Firewall - Outbound"" dir=out action=allow program=""{app}\Ethify.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
-Filename: "{app}\Ethify.exe"; Description: "Launch Ethify"; Flags: postinstall nowait skipifsilent
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Splixo Firewall - Inbound"" dir=in action=allow program=""{app}\Splixo.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Splixo Firewall - Outbound"" dir=out action=allow program=""{app}\Splixo.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "{app}\Splixo.exe"; Description: "Launch Splixo"; Flags: postinstall nowait skipifsilent
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: ""; ValueData: "URL:Magnet URI"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKA; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ethify.exe"" ""%1"""
-Root: HKA; Subkey: "Software\Classes\.torrent"; ValueType: string; ValueName: ""; ValueData: "Ethify.Torrent"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\Ethify.Torrent"; ValueType: string; ValueName: ""; ValueData: "Torrent file"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\Ethify.Torrent\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Ethify.exe,0"
-Root: HKA; Subkey: "Software\Classes\Ethify.Torrent\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ethify.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Splixo.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.torrent"; ValueType: string; ValueName: ""; ValueData: "Splixo.Torrent"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Splixo.Torrent"; ValueType: string; ValueName: ""; ValueData: "Torrent file"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Splixo.Torrent\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Splixo.exe,0"
+Root: HKA; Subkey: "Software\Classes\Splixo.Torrent\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Splixo.exe"" ""%1"""
 
 [Code]
 procedure RemoveFirewallRule(const Direction: String);
@@ -57,6 +64,9 @@ var
 begin
   Exec(ExpandConstant('{sys}\netsh.exe'),
     'advfirewall firewall delete rule name="Ethify Firewall - ' + Direction + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  Exec(ExpandConstant('{sys}\netsh.exe'),
+    'advfirewall firewall delete rule name="Splixo Firewall - ' + Direction + '"',
     '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
 end;
 

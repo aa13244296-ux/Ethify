@@ -3,6 +3,8 @@ package client
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"strings"
 )
 
 func (u *UIServer) handleDownloadNetworks(w http.ResponseWriter, r *http.Request) {
@@ -17,6 +19,55 @@ func (u *UIServer) handleDownloadNetworks(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(networks)
+}
+
+func (u *UIServer) handleDownloadLocation(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"directory": u.downloadLocation()})
+	case http.MethodPost:
+		if u.configStore == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "download settings are unavailable")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+		var request struct {
+			Directory string `json:"directory"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid download location request: "+err.Error())
+			return
+		}
+		previous := u.downloadLocation()
+		if err := u.configStore.SetDownloadDirectory(request.Directory); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if u.torrents != nil {
+			if err := u.torrents.SetOutputDirectory(request.Directory); err != nil {
+				if rollbackErr := u.configStore.SetDownloadDirectory(previous); rollbackErr != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error()+"; restore saved download location: "+rollbackErr.Error())
+					return
+				}
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"directory": u.downloadLocation()})
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (u *UIServer) downloadLocation() string {
+	if u.configStore != nil {
+		if directory := strings.TrimSpace(u.configStore.Get().DownloadDirectory); directory != "" && filepath.IsAbs(directory) {
+			return filepath.Clean(directory)
+		}
+	}
+	return defaultDownloadDirectory()
 }
 
 func (u *UIServer) handleSystemTraffic(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +103,10 @@ func (u *UIServer) handleDownloadProbe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if u.downloads == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "download manager is unavailable")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
 		URL              string `json:"url"`
@@ -68,9 +123,11 @@ func (u *UIServer) handleDownloadProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"size":          probe.size,
-		"filename":      probe.filename,
-		"supportsRange": probe.supportsRange,
+		"size":            probe.size,
+		"filename":        probe.filename,
+		"supportsRange":   probe.supportsRange,
+		"outputDirectory": u.downloadLocation(),
+		"duplicates":      u.downloads.FindDuplicates(request.URL, probe.filename, probe.size),
 	})
 }
 
@@ -90,6 +147,8 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 			InterfaceIndices []int             `json:"interfaceIndices"`
 			Headers          map[string]string `json:"headers,omitempty"`
 			DownloadLater    bool              `json:"downloadLater,omitempty"`
+			Filename         string            `json:"filename,omitempty"`
+			OutputDirectory  string            `json:"outputDirectory,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid download request: "+err.Error())
@@ -97,10 +156,17 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 		}
 		var snapshot DownloadSnapshot
 		var err error
+		options := DownloadStartOptions{
+			Filename:        request.Filename,
+			OutputDirectory: request.OutputDirectory,
+		}
+		if strings.TrimSpace(options.OutputDirectory) == "" {
+			options.OutputDirectory = u.downloadLocation()
+		}
 		if request.DownloadLater {
-			snapshot, err = u.downloads.StartPaused(r.Context(), request.URL, request.InterfaceIndices, request.Headers)
+			snapshot, err = u.downloads.StartPausedWithOptions(r.Context(), request.URL, request.InterfaceIndices, request.Headers, options)
 		} else {
-			snapshot, err = u.downloads.StartWithHeaders(r.Context(), request.URL, request.InterfaceIndices, request.Headers)
+			snapshot, err = u.downloads.StartWithOptions(r.Context(), request.URL, request.InterfaceIndices, request.Headers, options)
 		}
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, userFacingDownloadError(err))

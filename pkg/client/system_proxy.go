@@ -82,7 +82,7 @@ func (m *SystemProxyManager) Enable() error {
 		return fmt.Errorf("read current Windows proxy settings: %w", err)
 	}
 	if isEthifiSystemProxy(original) {
-		return errors.New("windows already uses Ethifi's proxy address without a saved original setting; leaving it unchanged")
+		return errors.New("windows already uses Splixo's proxy address without a saved original setting; leaving it unchanged")
 	}
 	if err := m.writeBackup(systemProxyBackup{Settings: original}); err != nil {
 		return err
@@ -124,7 +124,7 @@ func (m *SystemProxyManager) Disable() error {
 			return fmt.Errorf("read current Windows proxy settings: %w", readErr)
 		}
 		if isEthifiSystemProxy(current) {
-			return errors.New("ethify does not own this Windows proxy setting and will not overwrite it")
+			return errors.New("Splixo does not own this Windows proxy setting and will not overwrite it")
 		}
 		return nil
 	} else if err != nil {
@@ -164,9 +164,9 @@ func (m *SystemProxyManager) restoreLocked() error {
 		if err := m.backend.Apply(backup.Settings); err != nil {
 			return fmt.Errorf("restore original Windows proxy settings: %w", err)
 		}
-		m.notice = "Restored the Windows proxy settings that were active before Ethifi."
+		m.notice = "Restored the Windows proxy settings that were active before Splixo."
 	} else {
-		m.notice = "Windows proxy settings changed while Ethifi was running; they were left untouched."
+		m.notice = "Windows proxy settings changed while Splixo was running; they were left untouched."
 	}
 	if err := os.Remove(m.backupPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove Windows proxy backup: %w", err)

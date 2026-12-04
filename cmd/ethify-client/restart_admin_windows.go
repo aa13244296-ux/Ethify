@@ -17,11 +17,11 @@ func restartAsAdministrator(executable, httpAddress string) error {
 	}
 	file, err := windows.UTF16PtrFromString(executable)
 	if err != nil {
-		return fmt.Errorf("prepare Ethify executable path: %w", err)
+		return fmt.Errorf("prepare Splixo executable path: %w", err)
 	}
 	args, err := windows.UTF16PtrFromString("--restart-as-admin --http " + strconv.Quote(httpAddress))
 	if err != nil {
-		return fmt.Errorf("prepare Ethify restart arguments: %w", err)
+		return fmt.Errorf("prepare Splixo restart arguments: %w", err)
 	}
 
 	shell32 := windows.NewLazySystemDLL("shell32.dll")
@@ -31,7 +31,7 @@ func restartAsAdministrator(executable, httpAddress string) error {
 	}
 	result, _, _ := shellExecute.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(args)), 0, 1)
 	if result <= 32 {
-		return fmt.Errorf("windows could not restart Ethify as Administrator (ShellExecuteW error %d)", result)
+		return fmt.Errorf("windows could not restart Splixo as Administrator (ShellExecuteW error %d)", result)
 	}
 	return nil
 }

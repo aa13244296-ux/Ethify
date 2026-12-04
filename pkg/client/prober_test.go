@@ -182,7 +182,9 @@ func startMockRelayUDPServerMode(t *testing.T, psk []byte, simulatedDelay time.D
 		t.Fatalf("failed to listen UDP: %v", err)
 	}
 
+	serverDone := make(chan struct{})
 	go func() {
+		defer close(serverDone)
 		defer func() { _ = conn.Close() }()
 		buf := make([]byte, protocol.MaxPacketSize)
 		var sessCrypto *protocol.SessionCrypto
@@ -247,6 +249,10 @@ func startMockRelayUDPServerMode(t *testing.T, psk []byte, simulatedDelay time.D
 			}
 		}
 	}()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		<-serverDone
+	})
 
 	return conn, conn.LocalAddr().String()
 }

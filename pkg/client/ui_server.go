@@ -99,11 +99,18 @@ func NewUIServer(engine *Engine, pm *profiles.Manager, webDir string) *UIServer 
 		}
 	}
 
-	return &UIServer{
+	torrentManager := NewTorrentManager(defaultDownloadDirectory())
+	if configured := strings.TrimSpace(cs.Get().DownloadDirectory); filepath.IsAbs(configured) {
+		if err := torrentManager.SetOutputDirectory(configured); err != nil {
+			log.Printf("[Torrent] Could not apply configured download folder: %v", err)
+		}
+	}
+
+	server := &UIServer{
 		engine:        engine,
 		profileMgr:    pm,
 		downloads:     NewDownloadManager(defaultDownloadDirectory()),
-		torrents:      NewTorrentManager(defaultDownloadDirectory()),
+		torrents:      torrentManager,
 		systemTraffic: newSystemTrafficMeter(),
 		localProxy:    NewLocalProxyManager(),
 		localRouter:   router,
@@ -112,6 +119,9 @@ func NewUIServer(engine *Engine, pm *profiles.Manager, webDir string) *UIServer 
 		prober:        NewProber(),
 		configStore:   cs,
 	}
+	server.downloads.autoResumePaused(context.Background())
+	server.torrents.autoResumePaused(context.Background())
+	return server
 }
 
 // setupRoutes registers all dashboard API routes and web filesystem handlers.
@@ -121,6 +131,7 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	// API Routes
 	mux.HandleFunc("/api/status", u.handleStatus)
 	mux.HandleFunc("/api/download-networks", u.handleDownloadNetworks)
+	mux.HandleFunc("/api/download-location", u.handleDownloadLocation)
 	mux.HandleFunc("/api/browser-integration", u.handleBrowserIntegration)
 	mux.HandleFunc("/api/browser-integration/heartbeat", u.handleBrowserIntegrationHeartbeat)
 	mux.HandleFunc("/api/system-traffic", u.handleSystemTraffic)
@@ -317,7 +328,7 @@ func (u *UIServer) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	freeBytes, err := freeDiskBytes(defaultDownloadDirectory())
+	freeBytes, err := freeDiskBytes(u.downloadLocation())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "read free disk space: "+err.Error())
 		return
@@ -2164,11 +2175,11 @@ func (u *UIServer) handleDiagnoseBufferbloat(w http.ResponseWriter, r *http.Requ
 	case gradeDiff <= 30.0:
 		grade = "B"
 		rating = "Moderate Bufferbloat"
-		advice = "Minor queue delay detected. Enabling Ethify QoS can prioritize game UDP traffic."
+		advice = "Minor queue delay detected. Enabling Splixo QoS can prioritize game UDP traffic."
 	case gradeDiff <= 60.0:
 		grade = "C"
 		rating = "Noticeable Bufferbloat"
-		advice = "The router queues traffic under load. Ethify QoS and MTU tuning may help."
+		advice = "The router queues traffic under load. Splixo QoS and MTU tuning may help."
 	default:
 		grade = "D"
 		rating = "Severe Bufferbloat Detected"

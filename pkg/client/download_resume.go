@@ -22,6 +22,7 @@ type downloadResumeRecord struct {
 	ChunkSize    int64             `json:"chunkSize"`
 	ETag         string            `json:"etag,omitempty"`
 	LastModified string            `json:"lastModified,omitempty"`
+	SHA256       string            `json:"sha256,omitempty"`
 	Completed    []bool            `json:"completed"`
 	Headers      map[string]string `json:"headers,omitempty"`
 	Streaming    bool              `json:"streaming,omitempty"`
@@ -116,6 +117,7 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		target:     target.String(),
 		etag:       record.ETag,
 		modified:   record.LastModified,
+		sha256:     record.SHA256,
 		resumePath: path,
 		ctx:        taskCtx,
 		cancel:     cancel,
@@ -179,7 +181,7 @@ func (task *downloadTask) persistResumeState() error {
 	}
 	task.mu.Lock()
 	headers := make(map[string]string)
-	for _, name := range []string{"Cookie", "User-Agent", "Referer"} {
+	for _, name := range []string{"Cookie", "User-Agent", "Referer", "Authorization"} {
 		if value := task.headers.Get(name); value != "" {
 			headers[name] = value
 		}
@@ -195,6 +197,7 @@ func (task *downloadTask) persistResumeState() error {
 		ChunkSize:    task.chunkSize,
 		ETag:         task.etag,
 		LastModified: task.modified,
+		SHA256:       task.sha256,
 		Completed:    append([]bool(nil), task.completed...),
 		Headers:      headers,
 		Streaming:    task.streaming,
@@ -220,7 +223,7 @@ func (task *downloadTask) completeChunk(index int64) error {
 	}
 	task.completed[index] = true
 	headers := make(map[string]string)
-	for _, name := range []string{"Cookie", "User-Agent", "Referer"} {
+	for _, name := range []string{"Cookie", "User-Agent", "Referer", "Authorization"} {
 		if value := task.headers.Get(name); value != "" {
 			headers[name] = value
 		}
@@ -236,6 +239,7 @@ func (task *downloadTask) completeChunk(index int64) error {
 		ChunkSize:    task.chunkSize,
 		ETag:         task.etag,
 		LastModified: task.modified,
+		SHA256:       task.sha256,
 		Completed:    append([]bool(nil), task.completed...),
 		Headers:      headers,
 		Streaming:    task.streaming,

@@ -6,13 +6,13 @@
 
 ## 🎯 The Short Answer 📌
 
-| | Commercial boosters | Ethify |
+| | Commercial boosters | Splixo |
 |---|---|---|
 | Software | 💵 subscription (see below) | ✅ **100% free, open source** |
 | Server network | 💵 included, their VPS fleet | 🫵 **your own VPS** (or a friend's) |
 | Typical total | **~$6.50–$12 / month, forever** | **$0 – $5 / month**, cancel anytime |
 
-Ethify never charges for the client, never gates features behind a plan, and
+Splixo never charges for the client, never gates features behind a plan, and
 never asks for a payment method. The **only** optional cost is the relay VPS —
 and that is the part you control.
 
@@ -79,7 +79,7 @@ Sometimes the honest answer is "not today":
 
 - The dashboard compares **direct measured RTT vs. best measured relay route**
   on every sweep (`RouteAdvice`). If your direct path is already clean, routing
-  through a VPS adds no value — Ethify tells you so instead of selling you one.
+  through a VPS adds no value — Splixo tells you so instead of selling you one.
 - The relay probe (`via relay: X ms total`) is measured, not estimated, so the
   "is it worth $5?" decision is a number, not a marketing promise.
 - Idle sessions time out after 90 s, and dual-path redundancy is **opt-in** with
@@ -88,7 +88,7 @@ Sometimes the honest answer is "not today":
 
 ---
 
-## 🧾 What you do NOT pay for with Ethify 🚫💰
+## 🧾 What you do NOT pay for with Splixo 🚫💰
 
 - ❌ No subscription, no plan tiers, no "premium routes"
 - ❌ No per-GB traffic billing (Mudfish-style)
@@ -101,15 +101,16 @@ Sometimes the honest answer is "not today":
 ## 🚀 Quick Start (3 commands on a fresh Ubuntu VPS) ⚡
 
 ```bash
-# 1. Download the relay binary from the GitHub releases page
-wget https://github.com/aa13244296-ux/Ethify/releases/latest/download/ethify-relay-linux-amd64 -O ethify-relay
+# 1. Download the latest splixo-relay-<version>-linux-amd64.tar.gz release asset
+#    from https://github.com/aa13244296-ux/Ethify/releases/latest, then extract it.
+tar -xzf splixo-relay-*-linux-amd64.tar.gz
 chmod +x ethify-relay
 
 # 2. Generate a strong pre-shared key and run it
 openssl rand -hex 32 > ethify.psk
 sudo ./ethify-relay -listen :51820 -psk-file ethify.psk
 
-# 3. In the Ethify client: Nodes → + Add Custom Node →
+# 3. In the Splixo client: Nodes → + Add Custom Node →
 #    endpoint = your-vps-ip:51820, PSK = the contents of ethify.psk
 ```
 
@@ -121,8 +122,8 @@ A systemd unit and a Docker run line are in [docs/DEPLOYMENT.md](DEPLOYMENT.md).
 
 - A $3.50 VPS gives you **one city**. Commercial boosters sell many cities with
   capacity headroom — that convenience is exactly what their subscription pays
-  for. Ethify trades that convenience for control and price.
+  for. Splixo trades that convenience for control and price.
 - Free-tier instances can be reclaimed by the provider at any time; treat them
   as a lab, not as a tournament-grade dependency.
-- Ethify publishes no infrastructure of its own and never will bundle a paid
+- Splixo publishes no infrastructure of its own and never will bundle a paid
   one into the client.

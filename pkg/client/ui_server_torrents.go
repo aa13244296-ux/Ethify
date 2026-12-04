@@ -17,14 +17,15 @@ func (u *UIServer) handleTorrents(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 		var request struct {
-			Source           string `json:"source"`
-			InterfaceIndices []int  `json:"interfaceIndices"`
+			Source           string            `json:"source"`
+			InterfaceIndices []int             `json:"interfaceIndices"`
+			Headers          map[string]string `json:"headers,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid torrent request: "+err.Error())
 			return
 		}
-		snapshot, err := u.torrents.Start(r.Context(), request.Source, request.InterfaceIndices)
+		snapshot, err := u.torrents.StartWithHeaders(r.Context(), request.Source, request.InterfaceIndices, request.Headers)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -32,6 +33,24 @@ const (
 )
 
 var errDownloadRangeUnsupported = errors.New("server stopped honoring byte-range requests")
+var (
+	downloadReadIdleTimeout = 30 * time.Second
+	errDownloadReadIdle     = fmt.Errorf("download response stalled: %w", context.DeadlineExceeded)
+)
+
+func calculateDownloadSHA256(path string) (string, int64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), size, nil
+}
 
 // DownloadNetwork identifies one active IPv4 interface that can be bound for
 // an independent ranged HTTP request.
@@ -39,6 +58,7 @@ type DownloadNetwork struct {
 	InterfaceIndex int    `json:"interfaceIndex"`
 	Name           string `json:"name"`
 	Address        string `json:"address"`
+	MTU            int    `json:"mtu,omitempty"`
 	subnet         netip.Prefix
 }
 
@@ -77,7 +97,13 @@ type DownloadSnapshot struct {
 	Progress   float64                   `json:"progress"`
 	Error      string                    `json:"error,omitempty"`
 	CanResume  bool                      `json:"canResume"`
+	SHA256     string                    `json:"sha256,omitempty"`
 	Networks   []DownloadNetworkSnapshot `json:"networks"`
+}
+
+type DownloadStartOptions struct {
+	Filename        string
+	OutputDirectory string
 }
 
 type downloadNetworkMeter struct {
@@ -118,6 +144,7 @@ type downloadTask struct {
 	lastSample time.Time
 	lastBytes  int64
 	speedBps   int64
+	sha256     string
 }
 
 type DownloadManager struct {
@@ -134,16 +161,46 @@ func NewDownloadManager(outputDir string) *DownloadManager {
 	if outputDir == "" {
 		outputDir = defaultDownloadDirectory()
 	}
+	guardFilesystemPath(outputDir)
+	resumeDir := filepath.Join(resumeStateDirectory(outputDir), "downloads")
+	guardFilesystemPath(resumeDir)
 	manager := &DownloadManager{
 		tasks:     make(map[string]*downloadTask),
 		reserved:  make(map[string]struct{}),
 		outputDir: outputDir,
-		resumeDir: filepath.Join(resumeStateDirectory(outputDir), "downloads"),
+		resumeDir: resumeDir,
 	}
 	if err := manager.restore(); err != nil {
 		log.Printf("[Downloads] Resume recovery encountered errors: %v", err)
 	}
 	return manager
+}
+
+func (m *DownloadManager) autoResumePaused(ctx context.Context) {
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.tasks))
+	for id, task := range m.tasks {
+		task.mu.Lock()
+		paused := task.state == "paused" || task.state == "failed"
+		task.mu.Unlock()
+		if paused {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.RUnlock()
+	if len(ids) == 0 {
+		return
+	}
+	networks, err := ListDownloadNetworks()
+	if err != nil || len(networks) == 0 {
+		log.Printf("[Downloads] Paused downloads remain paused because no active network is available")
+		return
+	}
+	for _, id := range ids {
+		if _, err := m.resumeWithNetworks(ctx, id, networks); err != nil {
+			log.Printf("[Downloads] Could not auto-resume %s: %v", id, err)
+		}
+	}
 }
 
 // ListDownloadNetworks returns active interfaces with a usable IPv4 address.
@@ -197,6 +254,7 @@ func ListDownloadNetworks() ([]DownloadNetwork, error) {
 				InterfaceIndex: iface.Index,
 				Name:           iface.Name,
 				Address:        address.String(),
+				MTU:            iface.MTU,
 				subnet:         subnet,
 			})
 			break
@@ -264,6 +322,10 @@ func selectDownloadProbe(results []downloadNetworkProbe) (downloadProbe, error) 
 }
 
 func (m *DownloadManager) StartWithHeaders(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string) (DownloadSnapshot, error) {
+	return m.StartWithOptions(ctx, rawURL, interfaceIndices, rawHeaders, DownloadStartOptions{})
+}
+
+func (m *DownloadManager) StartWithOptions(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string, options DownloadStartOptions) (DownloadSnapshot, error) {
 	m.mu.RLock()
 	closed := m.closed
 	m.mu.RUnlock()
@@ -308,11 +370,15 @@ func (m *DownloadManager) StartWithHeaders(ctx context.Context, rawURL string, i
 	if len(wanted) != 0 {
 		return DownloadSnapshot{}, errors.New("one or more selected networks are no longer active")
 	}
-	return m.startWithNetworksAndHeaders(ctx, parsed, selected, headers)
+	return m.startWithNetworksAndHeadersAndOptions(ctx, parsed, selected, headers, options)
 }
 
 func (m *DownloadManager) StartPaused(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string) (DownloadSnapshot, error) {
-	snapshot, err := m.StartWithHeaders(ctx, rawURL, interfaceIndices, rawHeaders)
+	return m.StartPausedWithOptions(ctx, rawURL, interfaceIndices, rawHeaders, DownloadStartOptions{})
+}
+
+func (m *DownloadManager) StartPausedWithOptions(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string, options DownloadStartOptions) (DownloadSnapshot, error) {
+	snapshot, err := m.StartWithOptions(ctx, rawURL, interfaceIndices, rawHeaders, options)
 	if err != nil {
 		return snapshot, err
 	}
@@ -332,6 +398,15 @@ func (m *DownloadManager) startWithNetworks(ctx context.Context, target *url.URL
 }
 
 func (m *DownloadManager) startWithNetworksAndHeaders(ctx context.Context, target *url.URL, networks []DownloadNetwork, headers http.Header) (DownloadSnapshot, error) {
+	return m.startWithNetworksAndHeadersAndOptions(ctx, target, networks, headers, DownloadStartOptions{})
+}
+
+func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Context, target *url.URL, networks []DownloadNetwork, headers http.Header, options DownloadStartOptions) (DownloadSnapshot, error) {
+	var err error
+	options, err = normalizeDownloadStartOptions(options, m.outputDir)
+	if err != nil {
+		return DownloadSnapshot{}, err
+	}
 	if len(networks) < 1 {
 		return DownloadSnapshot{}, errors.New("at least one active network is required")
 	}
@@ -365,7 +440,7 @@ func (m *DownloadManager) startWithNetworksAndHeaders(ctx context.Context, targe
 	}
 	if len(rangedNetworks) == 0 {
 		if len(streamNetworks) > 0 {
-			return m.startSingleAdapterFallback(target, streamNetworks[0].network, headers, streamNetworks[0].probe)
+			return m.startSingleAdapterFallback(target, streamNetworks[0].network, headers, streamNetworks[0].probe, options)
 		}
 		if len(probeErrors) == 0 {
 			return DownloadSnapshot{}, errors.New("no selected adapter supports a usable HTTP download response")
@@ -396,16 +471,19 @@ func (m *DownloadManager) startWithNetworksAndHeaders(ctx context.Context, targe
 	if filename == "" {
 		filename = safeDownloadFilename(target)
 	}
+	if options.Filename != "" {
+		filename = options.Filename
+	}
 	filename = sanitizeDownloadFilename(filename)
 
-	if err := os.MkdirAll(m.outputDir, 0755); err != nil {
+	if err := os.MkdirAll(options.OutputDirectory, 0755); err != nil {
 		return DownloadSnapshot{}, fmt.Errorf("create download folder: %w", err)
 	}
 	id, err := newDownloadID()
 	if err != nil {
 		return DownloadSnapshot{}, fmt.Errorf("create download ID: %w", err)
 	}
-	finalPath, err := m.reserveOutputPath(filename)
+	finalPath, err := m.reserveOutputPath(options.OutputDirectory, filename)
 	if err != nil {
 		return DownloadSnapshot{}, err
 	}
@@ -505,7 +583,7 @@ func probeRangedURL(ctx context.Context, target *url.URL, network DownloadNetwor
 	request.Header.Set("Range", "bytes=0-0")
 	setDownloadRequestHeaders(request, headers)
 	request.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(request)
+	response, err := doDownloadRequest(client, request)
 	if err != nil {
 		return downloadProbe{}, err
 	}
@@ -578,33 +656,50 @@ func parseUnsatisfiedContentRange(value string) (int64, bool) {
 func validateDownloadHeaders(raw map[string]string) (http.Header, error) {
 	headers := make(http.Header)
 	for name, value := range raw {
+		canonicalName := ""
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "cookie":
 			if len(value) > 8192 {
 				return nil, errors.New("browser cookie header exceeds the 8 KiB limit")
 			}
+			canonicalName = "Cookie"
 		case "user-agent":
 			if len(value) > 1024 {
 				return nil, errors.New("browser user-agent exceeds the 1 KiB limit")
 			}
+			canonicalName = "User-Agent"
 		case "referer":
 			if len(value) > 4096 {
 				return nil, errors.New("browser referer exceeds the 4 KiB limit")
 			}
+			canonicalName = "Referer"
+		case "authorization":
+			if len(value) > 8192 {
+				return nil, errors.New("browser authorization header exceeds the 8 KiB limit")
+			}
+			canonicalName = "Authorization"
 		default:
 			return nil, fmt.Errorf("browser download header %q is not allowed", name)
 		}
 		if strings.ContainsAny(value, "\r\n") {
 			return nil, fmt.Errorf("browser download header %q contains invalid line breaks", name)
 		}
-		headers.Set(name, value)
+		for _, character := range value {
+			if (character < 0x20 && character != '\t') || character == 0x7f {
+				return nil, fmt.Errorf("browser download header %q contains invalid control characters", name)
+			}
+		}
+		if _, exists := headers[canonicalName]; exists {
+			return nil, fmt.Errorf("browser download header %q was provided more than once", canonicalName)
+		}
+		headers.Set(canonicalName, value)
 	}
 	return headers, nil
 }
 
 func setDownloadRequestHeaders(request *http.Request, headers http.Header) {
-	request.Header.Set("User-Agent", "Ethifi/1.0")
-	for _, name := range []string{"Cookie", "User-Agent", "Referer"} {
+	request.Header.Set("User-Agent", "Splixo/1.0")
+	for _, name := range []string{"Cookie", "User-Agent", "Referer", "Authorization"} {
 		if value := headers.Get(name); value != "" {
 			request.Header.Set(name, value)
 		}
@@ -621,7 +716,10 @@ func dialBoundWithAccessFallback(
 	if err == nil || !isSocketAccessDenied(err) {
 		return conn, err
 	}
-	return fallbackDial(ctx, network, address)
+	_ = fallbackDial
+	// Access-denied socket binding must never fall back to an unbound dial:
+	// doing so can silently route the request over a different physical link.
+	return nil, err
 }
 
 func isSocketAccessDenied(err error) bool {
@@ -667,16 +765,7 @@ func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 	}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, remoteAddress string) (net.Conn, error) {
-			return dialBoundWithAccessFallback(
-				ctx,
-				"tcp4",
-				remoteAddress,
-				dialer.DialContext,
-				func(ctx context.Context, network, address string) (net.Conn, error) {
-					fallback := &net.Dialer{Timeout: dialer.Timeout, KeepAlive: dialer.KeepAlive}
-					return fallback.DialContext(ctx, network, address)
-				},
-			)
+			return dialer.DialContext(ctx, "tcp4", remoteAddress)
 		},
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   downloadWorkersPerNetwork,
@@ -685,6 +774,51 @@ func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 		ResponseHeaderTimeout: 45 * time.Second,
 	}
 	return &http.Client{Transport: transport}, nil
+}
+
+type downloadIdleTimeoutBody struct {
+	io.ReadCloser
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	timer   *time.Timer
+	timeout time.Duration
+}
+
+func doDownloadRequest(client *http.Client, request *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(request.Context())
+	response, err := client.Do(request.WithContext(ctx))
+	if err != nil {
+		cancel(nil)
+		return nil, err
+	}
+	idleTimeout := downloadReadIdleTimeout
+	response.Body = &downloadIdleTimeoutBody{
+		ReadCloser: response.Body,
+		ctx:        ctx,
+		cancel:     cancel,
+		timeout:    idleTimeout,
+		timer: time.AfterFunc(idleTimeout, func() {
+			cancel(errDownloadReadIdle)
+		}),
+	}
+	return response, nil
+}
+
+func (body *downloadIdleTimeoutBody) Read(buffer []byte) (int, error) {
+	n, err := body.ReadCloser.Read(buffer)
+	if n > 0 && context.Cause(body.ctx) == nil {
+		body.timer.Reset(body.timeout)
+	}
+	if errors.Is(context.Cause(body.ctx), errDownloadReadIdle) {
+		return n, errDownloadReadIdle
+	}
+	return n, err
+}
+
+func (body *downloadIdleTimeoutBody) Close() error {
+	body.timer.Stop()
+	body.cancel(nil)
+	return body.ReadCloser.Close()
 }
 
 func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
@@ -765,6 +899,7 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	}
 
 	workers.Wait()
+	task.downloaded.Store(task.completedBytes())
 	if len(failure) > 0 {
 		err := <-failure
 		if !errors.Is(err, errDownloadRangeUnsupported) {
@@ -794,6 +929,18 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 		m.finish(task, "failed", fmt.Errorf("flush download: %w", err))
 		return
 	}
+	sha256sum, actualSize, err := calculateDownloadSHA256(task.partPath)
+	if err != nil {
+		m.finish(task, "failed", fmt.Errorf("verify downloaded file: %w", err))
+		return
+	}
+	if actualSize != task.size {
+		m.finish(task, "failed", fmt.Errorf("download size mismatch after verification: got %d, want %d", actualSize, task.size))
+		return
+	}
+	task.mu.Lock()
+	task.sha256 = sha256sum
+	task.mu.Unlock()
 	if err := task.file.Close(); err != nil {
 		m.finish(task, "failed", fmt.Errorf("close download: %w", err))
 		return
@@ -808,8 +955,8 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	m.finish(task, "completed", nil)
 }
 
-func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network DownloadNetwork, headers http.Header, probe downloadProbe) (DownloadSnapshot, error) {
-	if err := os.MkdirAll(m.outputDir, 0755); err != nil {
+func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network DownloadNetwork, headers http.Header, probe downloadProbe, options DownloadStartOptions) (DownloadSnapshot, error) {
+	if err := os.MkdirAll(options.OutputDirectory, 0755); err != nil {
 		return DownloadSnapshot{}, fmt.Errorf("create download folder: %w", err)
 	}
 	id, err := newDownloadID()
@@ -820,8 +967,11 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 	if filename == "" {
 		filename = safeDownloadFilename(target)
 	}
+	if options.Filename != "" {
+		filename = options.Filename
+	}
 	filename = sanitizeDownloadFilename(filename)
-	finalPath, err := m.reserveOutputPath(filename)
+	finalPath, err := m.reserveOutputPath(options.OutputDirectory, filename)
 	if err != nil {
 		return DownloadSnapshot{}, err
 	}
@@ -916,7 +1066,7 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 	}
 	setDownloadRequestHeaders(request, task.headers)
 	request.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(request)
+	response, err := doDownloadRequest(client, request)
 	if err != nil {
 		if task.ctx.Err() != nil {
 			m.finish(task, "paused", nil)
@@ -997,6 +1147,18 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 		m.finish(task, "failed", fmt.Errorf("flush download: %w", err))
 		return
 	}
+	sha256sum, actualSize, err := calculateDownloadSHA256(task.partPath)
+	if err != nil {
+		m.finish(task, "failed", fmt.Errorf("verify downloaded file: %w", err))
+		return
+	}
+	if actualSize != task.size {
+		m.finish(task, "failed", fmt.Errorf("download size mismatch after verification: got %d, want %d", actualSize, task.size))
+		return
+	}
+	task.mu.Lock()
+	task.sha256 = sha256sum
+	task.mu.Unlock()
 	if err := task.file.Close(); err != nil {
 		m.finish(task, "failed", fmt.Errorf("close download: %w", err))
 		return
@@ -1024,7 +1186,7 @@ func (m *DownloadManager) recoverDownloadWithStream(task *downloadTask, target *
 	}
 	setDownloadRequestHeaders(request, task.headers)
 	request.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(request)
+	response, err := doDownloadRequest(client, request)
 	if err != nil {
 		return fmt.Errorf("restart download as a single-adapter stream: %w", err)
 	}
@@ -1129,7 +1291,7 @@ func (task *downloadTask) fetchRange(client *http.Client, target *url.URL, meter
 	}
 	setDownloadRequestHeaders(request, task.headers)
 	request.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(request)
+	response, err := doDownloadRequest(client, request)
 	if err != nil {
 		return err
 	}
@@ -1312,6 +1474,28 @@ func sanitizeDownloadFilename(name string) string {
 	return name
 }
 
+func normalizeDownloadStartOptions(options DownloadStartOptions, defaultDirectory string) (DownloadStartOptions, error) {
+	directory := strings.TrimSpace(options.OutputDirectory)
+	if directory == "" {
+		directory = defaultDirectory
+	}
+	if !filepath.IsAbs(directory) {
+		return DownloadStartOptions{}, errors.New("download destination must be an absolute folder path")
+	}
+	directory = filepath.Clean(directory)
+
+	filename := strings.TrimSpace(options.Filename)
+	if options.Filename != "" && filename == "" {
+		return DownloadStartOptions{}, errors.New("download filename cannot be empty")
+	}
+	if filename != "" && sanitizeDownloadFilename(filename) != filename {
+		return DownloadStartOptions{}, errors.New("download filename contains invalid characters or path separators")
+	}
+	options.OutputDirectory = directory
+	options.Filename = filename
+	return options, nil
+}
+
 func newDownloadID() (string, error) {
 	var raw [8]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -1320,7 +1504,7 @@ func newDownloadID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-func (m *DownloadManager) reserveOutputPath(name string) (string, error) {
+func (m *DownloadManager) reserveOutputPath(directory, name string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for suffix := 0; ; suffix++ {
@@ -1330,7 +1514,7 @@ func (m *DownloadManager) reserveOutputPath(name string) (string, error) {
 			base := strings.TrimSuffix(name, ext)
 			candidate = fmt.Sprintf("%s (%d)%s", base, suffix, ext)
 		}
-		final := filepath.Join(m.outputDir, candidate)
+		final := filepath.Join(directory, candidate)
 		if _, ok := m.reserved[final]; ok {
 			continue
 		}
@@ -1394,6 +1578,47 @@ func (m *DownloadManager) List() []DownloadSnapshot {
 	return snapshots
 }
 
+func (m *DownloadManager) FindDuplicates(rawURL, filename string, size int64) []DownloadSnapshot {
+	source := normalizedDownloadURL(rawURL)
+	if source == "" {
+		return nil
+	}
+	filename = sanitizeDownloadFilename(filename)
+
+	m.mu.RLock()
+	tasks := make([]*downloadTask, 0, len(m.tasks))
+	for _, task := range m.tasks {
+		tasks = append(tasks, task)
+	}
+	m.mu.RUnlock()
+
+	var duplicates []DownloadSnapshot
+	for _, task := range tasks {
+		snapshot := task.snapshot()
+		sameSource := normalizedDownloadURL(snapshot.Source) == source
+		sameFile := size > 0 && snapshot.Size == size && strings.EqualFold(snapshot.Name, filename)
+		if sameSource || sameFile {
+			duplicates = append(duplicates, snapshot)
+		}
+	}
+	sort.Slice(duplicates, func(i, j int) bool {
+		return duplicates[i].AddedAt.After(duplicates[j].AddedAt)
+	})
+	return duplicates
+}
+
+func normalizedDownloadURL(rawURL string) string {
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !target.IsAbs() || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+		return ""
+	}
+	target.Fragment = ""
+	target.RawFragment = ""
+	target.Scheme = strings.ToLower(target.Scheme)
+	target.Host = strings.ToLower(target.Host)
+	return target.String()
+}
+
 func (m *DownloadManager) Cancel(id string) error {
 	m.mu.RLock()
 	task := m.tasks[id]
@@ -1402,12 +1627,14 @@ func (m *DownloadManager) Cancel(id string) error {
 		return errors.New("download not found")
 	}
 	task.mu.Lock()
-	defer task.mu.Unlock()
 	if task.state != "downloading" {
-		return fmt.Errorf("download is %s and cannot be cancelled", task.state)
+		state := task.state
+		task.mu.Unlock()
+		return fmt.Errorf("download is %s and cannot be cancelled", state)
 	}
 	task.state = "cancelling"
 	task.cancel()
+	task.mu.Unlock()
 	return nil
 }
 
@@ -1648,6 +1875,15 @@ func (m *DownloadManager) Discard(id string, deleteFiles ...bool) error {
 		m.mu.Unlock()
 		return fmt.Errorf("download is %s; pause it before discarding", state)
 	}
+	if task.file != nil {
+		closeErr := task.file.Close()
+		task.file = nil
+		if closeErr != nil {
+			task.mu.Unlock()
+			m.mu.Unlock()
+			return fmt.Errorf("close partial download: %w", closeErr)
+		}
+	}
 	task.mu.Unlock()
 	if len(deleteFiles) > 0 && deleteFiles[0] {
 		if err := os.Remove(task.final); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1732,6 +1968,7 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 		SpeedBps:   task.speedBps,
 		Error:      task.err,
 		CanResume:  (task.state == "paused" || task.state == "failed") && task.resumePath != "",
+		SHA256:     task.sha256,
 		Networks:   make([]DownloadNetworkSnapshot, 0, len(task.networks)),
 	}
 	if task.size > 0 {

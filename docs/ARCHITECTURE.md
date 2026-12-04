@@ -1,4 +1,4 @@
-# 📐 Ethify Architecture & Network Design ⚡
+# 📐 Splixo Architecture & Network Design ⚡
 
 > **High-Performance Route-Based Split-Tunneling Engine**  
 > 🔗 [Back to Project README.md](../README.md) | [🤝 Contributor Guide](../CONTRIBUTING.md) | [Legal Disclaimer](DISCLAIMER.md)
@@ -7,11 +7,11 @@
 
 ## 1. 🎯 Core Principles & Design Goals
 
-Ethify was built from the ground up to solve the latency challenges of online gaming without risking anti-cheat penalties:
+Splixo includes network routing features for users who want to manage their own traffic paths:
 
 1. 🛡️ **Route-Based Split Tunneling, Not Socket Hooking**:
    - Traditional game boosters often use Windows Filtering Platform (WFP), LSP, or packet-divert drivers (e.g. WinDivert) to hook sockets per process. Sitting inside a game's network stack triggers immediate red flags from modern kernel-level anti-cheats (Vanguard, VAC, BattlEye, EAC, RICOCHET).
-   - Ethify operates **purely at the operating system routing table level**. It touches zero game memory, injects zero DLLs, and intercepts zero game sockets. To the game and anti-cheat, traffic flows out of a standard network card.
+   - Splixo operates **at the operating system routing table level**. It does not read game memory, inject DLLs, or intercept game sockets. To other applications, traffic flows through a standard network interface.
 2. 🔌 **Official Layer-3 Virtual Adapters**:
    - **Windows**: Uses **WinTun**, WireGuard's signed, high-performance kernel TUN driver.
    - **macOS**: Uses native **`utun`** (built into the Darwin kernel; zero third-party drivers needed).
@@ -39,7 +39,7 @@ Ethify was built from the ground up to solve the latency challenges of online ga
           │
           │ Reads raw IPv4 packet from user-space ring buffer
           ▼
-   [ ⚡ Ethify Client Engine (ethify-client) ]
+   [ ⚡ Splixo Client Engine (ethify-client) ]
           │
           │ Authenticates & encrypts packet with ChaCha20-Poly1305 AEAD + replay window (17-byte header + 16-byte tag)
           ▼
@@ -50,7 +50,7 @@ Ethify was built from the ground up to solve the latency challenges of online ga
           ▼
    ═══════════════════════════ International Fiber Backbone ═══════════════════════════
           ▼
-   [ ☁️ Ethify Relay Server (ethify-relay on Linux VPS) ]
+   [ ☁️ Splixo Relay Server (ethify-relay on Linux VPS) ]
           │
           │ Receives datagram on port 51820
           │ Validates Session ID, checks replay window, and decrypts via ChaCha20-Poly1305
@@ -89,7 +89,7 @@ netsh interface ipv4 add route prefix=<GAME_CIDR> interface=<WINTUN_INDEX> metri
 > WinTun is an NDIS Layer-3 interface without an ARP/NDIS link layer. Specifying a nexthop leaves Windows waiting on an ARP resolution that can never occur, resulting in silent packet drops.
 
 ### C. 💾 `store=active` (RAM-Only Safety Brake)
-Every route added by Ethify is flagged with `store=active`. These entries exist only in volatile memory (RAM). If the process crashes or power is lost, the routing table automatically reverts to a clean state upon reboot.
+Every route added by Splixo is flagged with `store=active`. These entries exist only in volatile memory (RAM). If the process crashes or power is lost, the routing table automatically reverts to a clean state upon reboot.
 
 ---
 
@@ -97,7 +97,7 @@ Every route added by Ethify is flagged with `store=active`. These entries exist 
 
 AWS and Azure cloud blocks encompass thousands of third-party services. Leaving game routes permanently active would route unrelated web services through the relay.
 
-Ethify solves this using the **Smart Process Watcher** ([`pkg/client/watcher.go`](../pkg/client/watcher.go)):
+Splixo handles this using the **Smart Process Watcher** ([`pkg/client/watcher.go`](../pkg/client/watcher.go)):
 1. ⏳ **Lobby / Idle**: While the user is connected to a relay and waiting in a lobby, no game routes are installed.
 2. 🔍 **Scanning**: The watcher monitors system processes every 2 seconds for known game binaries (e.g. `VALORANT-Win64-Shipping.exe`, `cs2.exe`, `TslGame.exe`).
 3. 🚀 **Game Launch Detected**: Routes for the active game and region are dynamically injected into the routing table.
@@ -173,7 +173,7 @@ the TCP ping tool, are POST-only so this guard also covers them.
 
 ## 7. 🌐 Global Multi-Continent Relay Topology
 
-To deliver competitive latency for players worldwide, Ethify structures its server infrastructure into **5 continental tiers**:
+To deliver relay coverage, Splixo can use relay servers in multiple regions:
 
 ```text
                                   ┌──────────────────────────┐

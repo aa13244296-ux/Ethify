@@ -29,6 +29,7 @@ func writeResumeState(path string, value any) error {
 }
 
 func writeResumeBytes(path string, data []byte) error {
+	guardFilesystemPath(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create resume data directory: %w", err)
 	}
@@ -64,6 +65,7 @@ func writeResumeBytes(path string, data []byte) error {
 }
 
 func readResumeState(path string, value any) error {
+	guardFilesystemPath(path)
 	file, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open resume data: %w", err)

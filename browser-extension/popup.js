@@ -1,22 +1,25 @@
 const enabled = document.querySelector("#enabled");
 const extensions = document.querySelector("#extensions");
+const excludedSites = document.querySelector("#excluded-sites");
 const save = document.querySelector("#save");
 const status = document.querySelector("#status");
 
 chrome.storage.local.get({
   enabled: true,
   extensions: "*",
+  excludedSites: "",
   lastResult: "",
 }).then((settings) => {
   enabled.checked = settings.enabled;
   extensions.value = settings.extensions;
+  excludedSites.value = settings.excludedSites;
   if (settings.lastResult) status.textContent = settings.lastResult;
 });
 
 enabled.addEventListener("change", async () => {
   await chrome.storage.local.set({ enabled: enabled.checked });
   status.textContent = enabled.checked
-    ? "Ethify will capture supported downloads."
+    ? "Splixo will capture supported downloads."
     : "Browser download capture is off.";
 });
 
@@ -30,7 +33,13 @@ save.addEventListener("click", async () => {
     return;
   }
   const value = [...new Set(allowed)].join(",");
-  await chrome.storage.local.set({ extensions: value });
+  const sites = excludedSites.value
+    .split(/[,\s]+/)
+    .map((site) => site.trim().toLowerCase())
+    .map((site) => site.replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^\*\./, ""))
+    .filter((site) => /^[a-z0-9.-]+$/.test(site));
+  await chrome.storage.local.set({ extensions: value, excludedSites: [...new Set(sites)].join(",") });
   extensions.value = value;
-  status.textContent = "Extension filter saved.";
+  excludedSites.value = [...new Set(sites)].join(",");
+  status.textContent = "Download filters saved.";
 });

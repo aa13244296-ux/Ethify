@@ -114,17 +114,17 @@ func ensureEthifyService(extensionID string) (string, error) {
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("locate Ethify executable: %w", err)
+		return "", fmt.Errorf("locate Splixo executable: %w", err)
 	}
 	command := exec.Command(executable, "--daemon", "--no-browser", "--service", "--http", address)
 	command.Stdin = nil
 	command.Stdout = nil
 	command.Stderr = nil
 	if err := command.Start(); err != nil {
-		return "", fmt.Errorf("start Ethify: %w", err)
+		return "", fmt.Errorf("start Splixo: %w", err)
 	}
 	if err := command.Process.Release(); err != nil {
-		return "", fmt.Errorf("release Ethify process: %w", err)
+		return "", fmt.Errorf("release Splixo process: %w", err)
 	}
 
 	deadline := time.Now().Add(12 * time.Second)
@@ -137,7 +137,7 @@ func ensureEthifyService(extensionID string) (string, error) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return "", errors.New("ethify did not start its local service")
+	return "", errors.New("Splixo did not start its local service")
 }
 
 func validNativeHostExtensionID(id string) bool {
@@ -164,18 +164,18 @@ func stopStaleEthifyServicesAt(client *http.Client, activeURL, extensionID strin
 		}
 		request, err := http.NewRequest(http.MethodPost, serviceURL+"/api/shutdown", nil)
 		if err != nil {
-			log.Printf("[Ethify] Could not create stale-service shutdown request: %v", err)
+			log.Printf("[Splixo] Could not create stale-service shutdown request: %v", err)
 			continue
 		}
-		request.Header.Set("X-Ethify-Request", "1")
+		request.Header.Set("X-Splixo-Request", "1")
 		response, err := client.Do(request)
 		if err != nil {
-			log.Printf("[Ethify] Could not stop stale local service at %s: %v", serviceURL, err)
+			log.Printf("[Splixo] Could not stop stale local service at %s: %v", serviceURL, err)
 			continue
 		}
 		_ = response.Body.Close()
 		if response.StatusCode != http.StatusOK {
-			log.Printf("[Ethify] Stale local service at %s refused shutdown: %s", serviceURL, response.Status)
+			log.Printf("[Splixo] Stale local service at %s refused shutdown: %s", serviceURL, response.Status)
 		}
 	}
 }
@@ -255,7 +255,7 @@ func ethifyServiceAddressPath() (string, error) {
 		var err error
 		configDir, err = os.UserConfigDir()
 		if err != nil {
-			return "", fmt.Errorf("locate Ethify service settings: %w", err)
+			return "", fmt.Errorf("locate Splixo service settings: %w", err)
 		}
 	}
 	return filepath.Join(configDir, "Ethify", "active-dashboard-address"), nil
@@ -272,39 +272,39 @@ func readEthifyServiceAddress() (string, error) {
 	}
 	address := strings.TrimSpace(string(content))
 	if !validEthifyServiceAddress(address) {
-		return "", errors.New("saved Ethify service address is invalid")
+		return "", errors.New("saved Splixo service address is invalid")
 	}
 	return address, nil
 }
 
 func writeEthifyServiceAddress(address string) error {
 	if !validEthifyServiceAddress(address) {
-		return errors.New("ethify service address must use a loopback IP and valid port")
+		return errors.New("Splixo service address must use a loopback IP and valid port")
 	}
 	path, err := ethifyServiceAddressPath()
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return fmt.Errorf("create Ethify service settings folder: %w", err)
+		return fmt.Errorf("create Splixo service settings folder: %w", err)
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), "active-dashboard-*")
 	if err != nil {
-		return fmt.Errorf("create Ethify service address file: %w", err)
+		return fmt.Errorf("create Splixo service address file: %w", err)
 	}
 	tempPath := file.Name()
 	if _, err := file.WriteString(address); err != nil {
 		_ = file.Close()
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("write Ethify service address: %w", err)
+		return fmt.Errorf("write Splixo service address: %w", err)
 	}
 	if err := file.Close(); err != nil {
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("close Ethify service address file: %w", err)
+		return fmt.Errorf("close Splixo service address file: %w", err)
 	}
 	if err := os.Rename(tempPath, path); err != nil {
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("activate Ethify service address: %w", err)
+		return fmt.Errorf("activate Splixo service address: %w", err)
 	}
 	return nil
 }
@@ -326,7 +326,7 @@ func ethifyServiceElevated(client *http.Client, serviceURL string) bool {
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Ethify] Close router-status response: %v", err)
+			log.Printf("[Splixo] Close router-status response: %v", err)
 		}
 	}()
 	if response.StatusCode != http.StatusOK {
@@ -355,17 +355,17 @@ func availableEthifyAddress() (string, error) {
 			continue
 		}
 		if err := listener.Close(); err != nil {
-			return "", fmt.Errorf("release local Ethify port: %w", err)
+			return "", fmt.Errorf("release local Splixo port: %w", err)
 		}
 		return address, nil
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return "", fmt.Errorf("find a local Ethify port: %w", errors.Join(lastErr, err))
+		return "", fmt.Errorf("find a local Splixo port: %w", errors.Join(lastErr, err))
 	}
 	address := listener.Addr().String()
 	if err := listener.Close(); err != nil {
-		return "", fmt.Errorf("release local Ethify port: %w", err)
+		return "", fmt.Errorf("release local Splixo port: %w", err)
 	}
 	return address, nil
 }
@@ -377,7 +377,7 @@ func ethifyServiceReady(client *http.Client, serviceURL, extensionID string) boo
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Ethify] Close browser-integration response: %v", err)
+			log.Printf("[Splixo] Close browser-integration response: %v", err)
 		}
 	}()
 	if response.StatusCode != http.StatusOK {

@@ -10,8 +10,18 @@ func isLocalRouterSplitDefaultRoute(prefix string) bool {
 	return prefix == fullTunnelPrefixes[0] || prefix == fullTunnelPrefixes[1]
 }
 
+var localRouterIPv6DefaultPrefixes = []string{"::/1", "8000::/1"}
+
+func isLocalRouterIPv6SplitDefaultRoute(prefix string) bool {
+	return prefix == localRouterIPv6DefaultPrefixes[0] || prefix == localRouterIPv6DefaultPrefixes[1]
+}
+
 func shouldDeleteLocalRouterRoute(prefix, interfaceAlias string) bool {
 	return isLocalRouterSplitDefaultRoute(prefix) && strings.EqualFold(interfaceAlias, "Ethifi Local Router")
+}
+
+func shouldDeleteLocalRouterIPv6Route(prefix, interfaceAlias string) bool {
+	return isLocalRouterIPv6SplitDefaultRoute(prefix) && strings.EqualFold(interfaceAlias, "Ethifi Local Router")
 }
 
 func installLocalDefaultRoutes(ifIndex uint32, add, remove func(string, uint32) error) ([]string, error) {

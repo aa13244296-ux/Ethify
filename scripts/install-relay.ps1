@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Ethify Relay — Windows is not a supported relay host.
+    Splixo Relay — Windows is not a supported relay host.
 
 .DESCRIPTION
     Relay hosting requires a Linux kernel TUN device (/dev/net/tun) plus
-    iptables/NAT forwarding. Windows and macOS cannot host a Ethify relay, and
+    iptables/NAT forwarding. Windows and macOS cannot host a Splixo relay, and
     this script intentionally does not pretend otherwise. Use a small Linux VPS
     (KVM) and run scripts/install-relay.sh there instead.
 
@@ -22,7 +22,7 @@ Write-Host "Relay hosting needs a Linux kernel:" -ForegroundColor White
 Write-Host "  * /dev/net/tun for the tunnel interface" -ForegroundColor Gray
 Write-Host "  * iptables NAT masquerade and forwarding for client traffic" -ForegroundColor Gray
 Write-Host ""
-Write-Host "Windows and macOS can run the Ethify *client*, but cannot host a relay." -ForegroundColor White
+Write-Host "Windows and macOS can run the Splixo *client*, but cannot host a relay." -ForegroundColor White
 Write-Host ""
 Write-Host "Deploy the relay on a Linux VPS (KVM, not OpenVZ) with:" -ForegroundColor Cyan
 Write-Host "  curl -fsSL https://raw.githubusercontent.com/aa13244296-ux/Ethify/main/scripts/install-relay.sh | sudo bash" -ForegroundColor Cyan

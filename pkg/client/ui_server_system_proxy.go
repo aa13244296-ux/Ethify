@@ -35,7 +35,7 @@ func (u *UIServer) handleSystemProxy(w http.ResponseWriter, r *http.Request) {
 		if request.Enabled {
 			status := u.systemProxy.Snapshot()
 			if status.Enabled && !status.Managed {
-				writeJSONError(w, http.StatusConflict, "Windows already uses Ethifi's proxy address without a saved original setting")
+				writeJSONError(w, http.StatusConflict, "Windows already uses Splixo's proxy address without a saved original setting")
 				return
 			}
 			startedHere := !u.localProxy.Snapshot().Running

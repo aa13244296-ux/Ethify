@@ -13,8 +13,13 @@ var ethifyFirewallRules = []struct {
 	name      string
 	direction string
 }{
-	{name: "Ethify Firewall - Inbound", direction: "in"},
-	{name: "Ethify Firewall - Outbound", direction: "out"},
+	{name: "Splixo Firewall - Inbound", direction: "in"},
+	{name: "Splixo Firewall - Outbound", direction: "out"},
+}
+
+var legacyEthifyFirewallRuleNames = []string{
+	"Ethify Firewall - Inbound",
+	"Ethify Firewall - Outbound",
 }
 
 func RequestWindowsFirewallSetup() (string, error) {
@@ -22,31 +27,36 @@ func RequestWindowsFirewallSetup() (string, error) {
 		if err := InstallWindowsFirewallRules(); err != nil {
 			return "", err
 		}
-		return "Ethify inbound and outbound firewall rules are installed.", nil
+		return "Splixo inbound and outbound firewall rules are installed.", nil
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("locate Ethify executable: %w", err)
+		return "", fmt.Errorf("locate Splixo executable: %w", err)
 	}
 	if err := runAsAdministrator(executable, "--firewall-setup"); err != nil {
 		return "", err
 	}
-	return "Windows elevation prompt started. Approve it to add Ethify's inbound and outbound firewall rules.", nil
+	return "Windows elevation prompt started. Approve it to add Splixo's inbound and outbound firewall rules.", nil
 }
 
 func InstallWindowsFirewallRules() error {
 	if !isProcessElevated() {
-		return fmt.Errorf("administrator permission is required to add Ethify firewall rules")
+		return fmt.Errorf("administrator permission is required to add Splixo firewall rules")
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate Ethify executable: %w", err)
+		return fmt.Errorf("locate Splixo executable: %w", err)
 	}
 	systemRoot := os.Getenv("SystemRoot")
 	if systemRoot == "" {
 		return fmt.Errorf("locate Windows System32: SystemRoot is not set")
 	}
 	netsh := filepath.Join(systemRoot, "System32", "netsh.exe")
+	for _, name := range legacyEthifyFirewallRuleNames {
+		if _, err := exec.Command(netsh, "advfirewall", "firewall", "delete", "rule", "name="+name).CombinedOutput(); err != nil {
+			return fmt.Errorf("remove legacy firewall rule %q: %w", name, err)
+		}
+	}
 	for _, rule := range ethifyFirewallRules {
 		args := []string{
 			"advfirewall", "firewall", "add", "rule",

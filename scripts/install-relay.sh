@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Ethify Relay - One-Liner Automated Linux VPS Installer
+# Splixo Relay - One-Liner Automated Linux VPS Installer
 # Supported OS: Ubuntu, Debian, CentOS, RHEL, Rocky Linux, AlmaLinux, Arch Linux
 # ==============================================================================
 set -euo pipefail
@@ -17,7 +17,7 @@ echo -e "${CYAN}${BOLD}"
 cat << 'EOF'
   _                                  
  | |    __ _  __ ___   _____  __     
- | |   / _` |/ _` \ \ / / _ \ \/ /     Ethify Relay Installer
+ | |   / _` |/ _` \ \ / / _ \ \/ /     Splixo Relay Installer
  | |__| (_| | (_| |\ V /  __/>  <      High-Performance Game Booster Relay
  |_____\__,_|\__, | \_/ \___/_/\_\     https://github.com/aa13244296-ux/Ethify
              |___/                   
@@ -85,7 +85,7 @@ sysctl -q --system 2>/dev/null || true
 # 3. Firewall & NAT Masquerade
 echo -e "${CYAN}==> [3/6] Setting up firewall & NAT MASQUERADE...${NC}"
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-    ufw allow "${PORT}/udp" comment "Ethify Relay" >/dev/null
+    ufw allow "${PORT}/udp" comment "Splixo Relay" >/dev/null
 fi
 
 if command -v iptables >/dev/null 2>&1; then
@@ -135,7 +135,7 @@ else
 fi
 
 # 5. Build or Install Binary
-echo -e "${CYAN}==> [5/6] Installing Ethify Relay binary...${NC}"
+echo -e "${CYAN}==> [5/6] Installing Splixo Relay binary...${NC}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd || true)"
 
@@ -163,7 +163,7 @@ chmod +x "$INSTALL_DIR/ethify-relay" 2>/dev/null || true
 echo -e "${CYAN}==> [6/6] Configuring systemd service...${NC}"
 cat > /etc/systemd/system/ethify-relay.service << EOF
 [Unit]
-Description=Ethify Game Booster Relay Daemon
+Description=Splixo Relay Daemon
 After=network.target network-online.target
 Wants=network-online.target
 
@@ -194,7 +194,7 @@ echo ""
 echo -e "${YELLOW}${BOLD}SECURITY NOTE:${NC} the PSK is a secret. Do not paste it into chat, URLs,"
 echo -e "${YELLOW}screenshots or support tickets, and never commit it to git.${NC}"
 echo ""
-echo -e "${CYAN}Add the relay in the Ethify dashboard: ${BOLD}Relay Nodes -> + Add Node${NC}"
+echo -e "${CYAN}Add the relay in the Splixo dashboard: ${BOLD}Relay Nodes -> + Add Node${NC}"
 echo -e "  Endpoint : ${BOLD}${PUBLIC_IP}:${PORT}${NC}"
 echo -e "  PSK      : printed above (also stored locally at ${CONF_DIR}/psk.key)"
 echo -e "${GREEN}${BOLD}===================================================================${NC}"

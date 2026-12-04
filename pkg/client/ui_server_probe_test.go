@@ -29,7 +29,7 @@ func TestProbeRelaysSweepsContendersAndCaches(t *testing.T) {
 			t.Fatalf("add relay %s: %v", rel.ID, err)
 		}
 	}
-	server := NewUIServer(nil, pm, "")
+	server := newTestUIServer(t, nil, pm, "")
 	handler := server.setupRoutes()
 
 	do := func(query string) []ProbeResult {

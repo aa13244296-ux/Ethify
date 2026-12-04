@@ -2,11 +2,11 @@
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
     type="win32"
-    name="Ethify.Desktop"
+    name="Splixo.Desktop"
     version="1.2.0.0"
     processorArchitecture="amd64"
   />
-  <description>Ethify internet manager, owned and made by A2L</description>
+  <description>Splixo internet manager, owned and made by A2L</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

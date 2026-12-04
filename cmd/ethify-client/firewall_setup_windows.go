@@ -13,7 +13,7 @@ func showFirewallSetupError(message string) {
 	if err != nil {
 		return
 	}
-	title, err := windows.UTF16PtrFromString("Ethify Firewall Setup")
+	title, err := windows.UTF16PtrFromString("Splixo Firewall Setup")
 	if err != nil {
 		return
 	}

@@ -28,34 +28,37 @@ import (
 )
 
 const (
-	localRouterAdapterName     = "Ethifi Local Router"
-	localRouterTunnelType      = "Ethifi"
-	localRouterMTU             = 1500
-	localRouterTCPWorkers      = localRouterEgressLimit
-	localRouterUDPWorkers      = 32
-	localRouterFlowQueue       = localRouterEgressLimit
-	localRouterDialLimit       = localRouterEgressLimit
-	localRouterDialTimeout     = 3 * time.Second
-	localRouterAdapterCooldown = 4 * time.Second
-	localRouterTCPKeepAlive    = 30 * time.Second
-	localRouterTCPIdleTimeout  = 30 * time.Second
+	localRouterAdapterName            = "Ethifi Local Router"
+	localRouterTunnelType             = "Ethifi"
+	localRouterMTU                    = 1500
+	localRouterTCPWorkers             = localRouterEgressLimit
+	localRouterUDPWorkers             = 32
+	localRouterFlowQueue              = localRouterEgressLimit
+	localRouterDialLimit              = localRouterEgressLimit
+	localRouterDialTimeout            = 3 * time.Second
+	localRouterAdapterCooldown        = 4 * time.Second
+	localRouterTCPKeepAlive           = 30 * time.Second
+	localRouterTCPIdleTimeout         = 30 * time.Second
+	localRouterAdapterMonitorInterval = 500 * time.Millisecond
 )
 
 type windowsLocalRouter struct {
-	mu       sync.Mutex
-	adapter  *WintunAdapter
-	stack    *stack.Stack
-	flows    *localFlowHandler
-	dispatch *adapterDispatcher
-	routes   []string
-	lastErr  string
-	mutex    windows.Handle
-	rateCaps map[int]uint64
+	mu          sync.Mutex
+	adapter     *WintunAdapter
+	stack       *stack.Stack
+	flows       *localFlowHandler
+	dispatch    *adapterDispatcher
+	routes      []string
+	ipv6Routes  []windows.MibIpForwardRow2
+	ipv6Enabled bool
+	lastErr     string
+	mutex       windows.Handle
+	rateCaps    map[int]uint64
 }
 
 func newLocalSystemRouter() localSystemRouter { return &windowsLocalRouter{} }
 
-func (r *windowsLocalRouter) Enable() error {
+func (r *windowsLocalRouter) Enable() (returnErr error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.adapter != nil {
@@ -68,14 +71,14 @@ func (r *windowsLocalRouter) Enable() error {
 		return errors.New("administrator permission is required to open or create the Wintun adapter and install system routes")
 	}
 
-	mutexName, err := syscall.UTF16PtrFromString(`Global\Ethifi.LocalRouter`)
+	mutexName, err := syscall.UTF16PtrFromString(localRouterMutexName)
 	if err != nil {
 		return fmt.Errorf("create local-router instance name: %w", err)
 	}
 	mutex, err := windows.CreateMutex(nil, false, mutexName)
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		_ = windows.CloseHandle(mutex)
-		return errors.New("another Ethifi instance already owns the local router")
+		return errors.New("another Splixo instance already owns the local router")
 	}
 	if err != nil {
 		return fmt.Errorf("reserve local-router instance: %w", err)
@@ -100,25 +103,37 @@ func (r *windowsLocalRouter) Enable() error {
 	if err := validateLocalRouterNetworks(networks); err != nil {
 		return err
 	}
+	localMTU := minimumLocalRouterMTU(networks)
 
 	adapter, err := OpenOrCreateWintunAdapter(localRouterAdapterName, localRouterTunnelType, "")
 	if err != nil {
 		return fmt.Errorf("open local router adapter: %w", err)
 	}
 	cleanupAdapter := true
+	routeManager := NewRouteManager()
+	routerIPv6Enabled := false
 	defer func() {
-		if cleanupAdapter {
-			_ = adapter.Close()
+		if !cleanupAdapter {
+			return
 		}
+		var cleanupErrs []error
+		if routerIPv6Enabled {
+			if err := setLocalRouterIPv6Enabled(adapter.InterfaceIndex(), false); err != nil {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("restore local-router IPv6 setting: %w", err))
+			}
+		}
+		if err := adapter.Close(); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("close local router adapter after startup failure: %w", err))
+		}
+		returnErr = errors.Join(returnErr, errors.Join(cleanupErrs...))
 	}()
 
-	routeManager := NewRouteManager()
-	if err := routeManager.ConfigureAdapter(adapter.InterfaceIndex(), netip.MustParseAddr("10.77.0.1"), 24, localRouterMTU); err != nil {
+	if err := routeManager.ConfigureAdapter(adapter.InterfaceIndex(), netip.MustParseAddr("10.77.0.1"), 24, localMTU); err != nil {
 		return fmt.Errorf("configure local router adapter: %w", err)
 	}
 	networks = withoutInterface(networks, int(adapter.InterfaceIndex()))
 	if err := validateLocalRouterNetworks(networks); err != nil {
-		return errors.New("the local router adapter must be excluded and at least two physical IPv4 adapters must remain")
+		return errors.New("the local router adapter must be excluded and at least one physical IPv4 adapter must remain")
 	}
 
 	dispatcher := &adapterDispatcher{
@@ -127,7 +142,7 @@ func (r *windowsLocalRouter) Enable() error {
 		dialSlots:       make(chan struct{}, localRouterDialLimit),
 	}
 	dispatcher.setRateLimits(r.rateCaps)
-	device, err := iobased.New(wintunReadWriter{adapter: adapter}, localRouterMTU, 0)
+	device, err := iobased.New(wintunReadWriter{adapter: adapter}, uint32(localMTU), 0)
 	if err != nil {
 		return fmt.Errorf("create packet device: %w", err)
 	}
@@ -142,6 +157,43 @@ func (r *windowsLocalRouter) Enable() error {
 		r.flows = nil
 		return fmt.Errorf("create local TCP/IP stack: %w", err)
 	}
+	cleanupRuntime := true
+	defer func() {
+		if cleanupRuntime {
+			dispatcher.closeAdapterMonitor()
+			handler.Close()
+			tunnelStack.Close()
+			r.flows = nil
+		}
+	}()
+	installLocalRouterForwarders(tunnelStack, handler)
+
+	routerIPv6Enabled = true
+	if err := setLocalRouterIPv6Enabled(adapter.InterfaceIndex(), true); err != nil {
+		return fmt.Errorf("enable IPv6 on local router adapter: %w", err)
+	}
+
+	retainRouter := func(routes []string, ipv6Routes []windows.MibIpForwardRow2, cause error) {
+		r.adapter = adapter
+		r.stack = tunnelStack
+		r.flows = handler
+		r.dispatch = dispatcher
+		r.routes = routes
+		r.ipv6Routes = ipv6Routes
+		r.ipv6Enabled = routerIPv6Enabled
+		r.lastErr = cause.Error()
+		cleanupAdapter = false
+		cleanupRuntime = false
+		keepMutex = true
+	}
+
+	ipv6Routes, err := installLocalIPv6DefaultRoutes(adapter.InterfaceIndex(), createIPv6Route, deleteIPv6Route)
+	if err != nil {
+		if len(ipv6Routes) > 0 {
+			retainRouter(nil, ipv6Routes, err)
+		}
+		return fmt.Errorf("install local IPv6 routes: %w", err)
+	}
 
 	addRoute := func(prefix string, ifIndex uint32) error {
 		return runNetsh(fmt.Sprintf("interface ipv4 add route prefix=%s interface=%d metric=5 store=active", prefix, ifIndex))
@@ -152,17 +204,13 @@ func (r *windowsLocalRouter) Enable() error {
 	installed, err := installLocalDefaultRoutes(adapter.InterfaceIndex(), addRoute, deleteRoute)
 	if err != nil {
 		if len(installed) > 0 {
-			r.adapter = adapter
-			r.stack = tunnelStack
-			r.flows = handler
-			r.dispatch = dispatcher
-			r.routes = installed
-			r.lastErr = err.Error()
-			cleanupAdapter = false
-			keepMutex = true
+			retainRouter(installed, ipv6Routes, err)
 		} else {
-			handler.Close()
-			tunnelStack.Close()
+			remainingIPv6, rollbackErr := removeLocalIPv6Routes(ipv6Routes, deleteIPv6Route)
+			err = errors.Join(err, rollbackErr)
+			if len(remainingIPv6) > 0 {
+				retainRouter(nil, remainingIPv6, err)
+			}
 		}
 		return fmt.Errorf("install local system routes: %w", err)
 	}
@@ -172,8 +220,11 @@ func (r *windowsLocalRouter) Enable() error {
 	r.flows = handler
 	r.dispatch = dispatcher
 	r.routes = installed
+	r.ipv6Routes = ipv6Routes
+	r.ipv6Enabled = routerIPv6Enabled
 	r.lastErr = ""
 	cleanupAdapter = false
+	cleanupRuntime = false
 	keepMutex = true
 	log.Printf("[Local Router] Enabled on Wintun interface %d across %d adapters", adapter.InterfaceIndex(), len(networks))
 	return nil
@@ -195,21 +246,39 @@ func (r *windowsLocalRouter) Disable() error {
 		}
 	}
 	r.routes = remaining
+	remainingIPv6, ipv6Err := removeLocalIPv6Routes(r.ipv6Routes, deleteIPv6Route)
+	r.ipv6Routes = remainingIPv6
+	if ipv6Err != nil {
+		routeErrors = append(routeErrors, ipv6Err)
+	}
 	if err := errors.Join(routeErrors...); err != nil {
 		r.lastErr = err.Error()
 		return err
 	}
 	r.routes = nil
-	r.flows.Close()
-	r.stack.Close()
-	r.flows = nil
+	if r.ipv6Enabled {
+		if err := setLocalRouterIPv6Enabled(r.adapter.InterfaceIndex(), false); err != nil {
+			r.lastErr = fmt.Sprintf("disable IPv6 on local-router adapter: %v", err)
+			return errors.New(r.lastErr)
+		}
+		r.ipv6Enabled = false
+	}
+	if r.flows != nil {
+		if r.dispatch != nil {
+			r.dispatch.closeAdapterMonitor()
+		}
+		r.flows.Close()
+		r.flows = nil
+	}
+	if r.stack != nil {
+		r.stack.Close()
+		r.stack = nil
+	}
 	if err := r.adapter.Close(); err != nil {
 		r.lastErr = fmt.Sprintf("close local router adapter: %v", err)
 		return errors.New(r.lastErr)
 	}
 	r.adapter = nil
-	r.stack = nil
-	r.flows = nil
 	r.dispatch = nil
 	r.lastErr = ""
 	if r.mutex != 0 {
@@ -314,6 +383,19 @@ type adapterDispatcher struct {
 	dialUDP         func(context.Context, DownloadNetwork) (net.PacketConn, error)
 	lastRefresh     time.Time
 	listNetworks    func() ([]DownloadNetwork, error)
+	monitorOnce     sync.Once
+	monitorStopOnce sync.Once
+	monitorWG       sync.WaitGroup
+	monitorDone     chan struct{}
+	monitorStopped  bool
+	monitorNextID   uint64
+	monitorFlows    map[uint64]monitoredAdapterFlow
+	monitorInterval time.Duration
+}
+
+type monitoredAdapterFlow struct {
+	interfaceIndex int
+	close          func() error
 }
 
 type adapterByteSample struct {
@@ -599,6 +681,103 @@ func (d *adapterDispatcher) flowError() string {
 	return strings.Join(messages, "; ")
 }
 
+func (d *adapterDispatcher) currentNetworks() ([]DownloadNetwork, error) {
+	listNetworks := d.listNetworks
+	if listNetworks == nil {
+		listNetworks = ListDownloadNetworks
+	}
+	return listNetworks()
+}
+
+func (d *adapterDispatcher) monitorAdapterFlow(interfaceIndex int, closeFlow func() error) func() {
+	d.mu.Lock()
+	if d.monitorStopped {
+		d.mu.Unlock()
+		if closeFlow != nil {
+			_ = closeFlow()
+		}
+		return func() {}
+	}
+	if d.monitorDone == nil {
+		d.monitorDone = make(chan struct{})
+	}
+	if d.monitorFlows == nil {
+		d.monitorFlows = make(map[uint64]monitoredAdapterFlow)
+	}
+	if d.monitorInterval <= 0 {
+		d.monitorInterval = localRouterAdapterMonitorInterval
+	}
+	d.monitorNextID++
+	id := d.monitorNextID
+	d.monitorFlows[id] = monitoredAdapterFlow{interfaceIndex: interfaceIndex, close: closeFlow}
+	done := d.monitorDone
+	interval := d.monitorInterval
+	d.monitorOnce.Do(func() {
+		d.monitorWG.Add(1)
+		go d.runAdapterMonitor(done, interval)
+	})
+	d.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			delete(d.monitorFlows, id)
+			d.mu.Unlock()
+		})
+	}
+}
+
+func (d *adapterDispatcher) runAdapterMonitor(done <-chan struct{}, interval time.Duration) {
+	defer d.monitorWG.Done()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			networks, err := d.currentNetworks()
+			if err != nil {
+				continue
+			}
+			available := make(map[int]struct{}, len(networks))
+			for _, network := range networks {
+				available[network.InterfaceIndex] = struct{}{}
+			}
+			d.mu.Lock()
+			var failed []monitoredAdapterFlow
+			for id, flow := range d.monitorFlows {
+				if _, ok := available[flow.interfaceIndex]; ok {
+					continue
+				}
+				delete(d.monitorFlows, id)
+				failed = append(failed, flow)
+			}
+			d.mu.Unlock()
+			for _, flow := range failed {
+				d.reportAdapterResult(DownloadNetwork{InterfaceIndex: flow.interfaceIndex}, errors.New("physical adapter disappeared"))
+				if flow.close != nil {
+					_ = flow.close()
+				}
+			}
+		}
+	}
+}
+
+func (d *adapterDispatcher) closeAdapterMonitor() {
+	d.monitorStopOnce.Do(func() {
+		d.mu.Lock()
+		d.monitorStopped = true
+		done := d.monitorDone
+		d.mu.Unlock()
+		if done != nil {
+			close(done)
+		}
+		d.monitorWG.Wait()
+	})
+}
+
 func (d *adapterDispatcher) dialer() *net.Dialer {
 	if pooled := d.dialerPool.Get(); pooled != nil {
 		return pooled.(*net.Dialer)
@@ -658,7 +837,7 @@ func (d *adapterDispatcher) DialContext(ctx context.Context, metadata *M.Metadat
 		d.tcpConnected.Add(1)
 		d.activeEgress.Add(1)
 		slotTransferred = true
-		return &trackedConn{
+		tracked := &trackedConn{
 			Conn: &idleTimeoutConn{
 				Conn:    conn,
 				timeout: localRouterTCPIdleTimeout,
@@ -671,7 +850,9 @@ func (d *adapterDispatcher) DialContext(ctx context.Context, metadata *M.Metadat
 				d.activeEgress.Add(^uint64(0))
 				d.releaseDial()
 			},
-		}, nil
+		}
+		tracked.unregisterMonitor = d.monitorAdapterFlow(network.InterfaceIndex, tracked.Close)
+		return tracked, nil
 	}
 	err := errors.Join(append([]error{errors.New("no active physical adapter could open the TCP flow")}, errs...)...)
 	d.reportTCPError(err)
@@ -743,7 +924,7 @@ func (d *adapterDispatcher) DialUDP(metadata *M.Metadata) (net.PacketConn, error
 		d.udpConnected.Add(1)
 		d.activeEgress.Add(1)
 		slotTransferred = true
-		return &trackedPacketConn{
+		tracked := &trackedPacketConn{
 			PacketConn:  packetConn,
 			recordBytes: func(n uint64) { byteCounter.Add(n) },
 			rateLimiter: rateLimiter,
@@ -753,7 +934,9 @@ func (d *adapterDispatcher) DialUDP(metadata *M.Metadata) (net.PacketConn, error
 				d.activeEgress.Add(^uint64(0))
 				d.releaseDial()
 			},
-		}, nil
+		}
+		tracked.unregisterMonitor = d.monitorAdapterFlow(network.InterfaceIndex, tracked.Close)
+		return tracked, nil
 	}
 	err := errors.Join(append([]error{errors.New("no active physical adapter could open the UDP flow")}, errs...)...)
 	d.reportUDPError(err)
@@ -1075,11 +1258,12 @@ func ipAddressFromTCP(address tcpip.Address) netip.Addr {
 
 type trackedConn struct {
 	net.Conn
-	recordBytes func(uint64)
-	rateLimiter *adapterRateLimiter
-	done        chan struct{}
-	release     func()
-	once        sync.Once
+	recordBytes       func(uint64)
+	rateLimiter       *adapterRateLimiter
+	done              chan struct{}
+	release           func()
+	unregisterMonitor func()
+	once              sync.Once
 }
 
 func (c *trackedConn) Read(buffer []byte) (int, error) {
@@ -1141,17 +1325,21 @@ func (c *trackedConn) Close() error {
 		if c.release != nil {
 			c.release()
 		}
+		if c.unregisterMonitor != nil {
+			c.unregisterMonitor()
+		}
 	})
 	return err
 }
 
 type trackedPacketConn struct {
 	net.PacketConn
-	recordBytes func(uint64)
-	rateLimiter *adapterRateLimiter
-	done        chan struct{}
-	release     func()
-	once        sync.Once
+	recordBytes       func(uint64)
+	rateLimiter       *adapterRateLimiter
+	done              chan struct{}
+	release           func()
+	unregisterMonitor func()
+	once              sync.Once
 }
 
 func (c *trackedPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
@@ -1184,6 +1372,9 @@ func (c *trackedPacketConn) Close() error {
 		}
 		if c.release != nil {
 			c.release()
+		}
+		if c.unregisterMonitor != nil {
+			c.unregisterMonitor()
 		}
 	})
 	return err

@@ -131,3 +131,42 @@ func TestLocalRouterStaleRouteMatchIsExact(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalRouterIPv6StaleRouteMatchIsExact(t *testing.T) {
+	for _, prefix := range localRouterIPv6DefaultPrefixes {
+		if !isLocalRouterIPv6SplitDefaultRoute(prefix) {
+			t.Fatalf("expected IPv6 split-default route %q to match", prefix)
+		}
+		if !shouldDeleteLocalRouterIPv6Route(prefix, "Ethifi Local Router") {
+			t.Fatalf("expected owned IPv6 route %q to be eligible for cleanup", prefix)
+		}
+	}
+
+	for _, test := range []struct {
+		prefix string
+		alias  string
+	}{
+		{prefix: localRouterIPv6DefaultPrefixes[0], alias: "Wi-Fi"},
+		{prefix: "::/0", alias: "Ethifi Local Router"},
+		{prefix: "8000::/2", alias: "Ethifi Local Router"},
+	} {
+		if shouldDeleteLocalRouterIPv6Route(test.prefix, test.alias) {
+			t.Fatalf("unexpected IPv6 route match for %q on %q", test.prefix, test.alias)
+		}
+	}
+}
+
+func TestMinimumLocalRouterMTU(t *testing.T) {
+	networks := []DownloadNetwork{
+		{InterfaceIndex: 6, MTU: 1500},
+		{InterfaceIndex: 13, MTU: 1450},
+	}
+	if got := minimumLocalRouterMTU(networks); got != 1450 {
+		t.Fatalf("minimum MTU = %d, want 1450", got)
+	}
+
+	networks = []DownloadNetwork{{InterfaceIndex: 6}}
+	if got := minimumLocalRouterMTU(networks); got != 1500 {
+		t.Fatalf("fallback MTU = %d, want 1500", got)
+	}
+}

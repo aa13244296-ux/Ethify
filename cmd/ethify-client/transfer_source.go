@@ -60,19 +60,19 @@ func forwardTorrentSource(httpAddress, source string) error {
 		return fmt.Errorf("create torrent request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Ethify-Request", "1")
+	request.Header.Set("X-Splixo-Request", "1")
 	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
 	if err != nil {
-		return fmt.Errorf("send torrent to Ethify: %w", err)
+		return fmt.Errorf("send torrent to Splixo: %w", err)
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "close Ethify torrent response: %v\n", err)
+			fmt.Fprintf(os.Stderr, "close Splixo torrent response: %v\n", err)
 		}
 	}()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("ethify rejected the torrent (HTTP %d): %s", response.StatusCode, strings.TrimSpace(string(message)))
+		return fmt.Errorf("Splixo rejected the torrent (HTTP %d): %s", response.StatusCode, strings.TrimSpace(string(message)))
 	}
 	return nil
 }
@@ -87,13 +87,13 @@ func forwardTorrentWhenReady(httpAddress, source string) {
 				_ = response.Body.Close()
 				if response.StatusCode == http.StatusOK {
 					if err := forwardTorrentSource(httpAddress, source); err != nil {
-						fmt.Fprintf(os.Stderr, "Ethify could not open torrent: %v\n", err)
+						fmt.Fprintf(os.Stderr, "Splixo could not open torrent: %v\n", err)
 					}
 					return
 				}
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
-		fmt.Fprintln(os.Stderr, "Ethify did not become ready to open the torrent.")
+		fmt.Fprintln(os.Stderr, "Splixo did not become ready to open the torrent.")
 	}()
 }

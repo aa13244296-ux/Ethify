@@ -11,7 +11,7 @@ import (
 )
 
 func TestConnectRejectsMissingRegion(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	body := map[string]any{
@@ -36,7 +36,7 @@ func TestConnectRejectsMissingRegion(t *testing.T) {
 }
 
 func TestConnectRejectsUnknownRegion(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	body := map[string]any{
@@ -55,7 +55,7 @@ func TestConnectRejectsUnknownRegion(t *testing.T) {
 }
 
 func TestConnectWithoutEngineReportsFailure(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	body := map[string]any{
@@ -75,7 +75,7 @@ func TestConnectWithoutEngineReportsFailure(t *testing.T) {
 }
 
 func TestConnectRequiresRelayPSK(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	body := map[string]any{
@@ -101,7 +101,7 @@ func TestConnectPassesNetworkAddressesToMultipathEngine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create engine: %v", err)
 	}
-	server := NewUIServer(engine, nil, "")
+	server := newTestUIServer(t, engine, nil, "")
 	handler := server.setupRoutes()
 
 	body := map[string]any{
@@ -125,7 +125,7 @@ func TestConnectPassesNetworkAddressesToMultipathEngine(t *testing.T) {
 }
 
 func TestAddRelayRequiresPSK(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	body := map[string]any{
@@ -144,7 +144,7 @@ func TestAddRelayRequiresPSK(t *testing.T) {
 }
 
 func TestRelaysNeverExposePSK(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	addBody := map[string]any{
@@ -176,7 +176,7 @@ func TestRelaysNeverExposePSK(t *testing.T) {
 }
 
 func TestAddGameValidatesCIDRs(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	invalid := map[string]any{
@@ -217,7 +217,7 @@ func TestOptimizeProfileIsPreviewOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new profile manager: %v", err)
 	}
-	server := NewUIServer(nil, pm, "")
+	server := newTestUIServer(t, nil, pm, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/optimize-profile?gameId=valorant", nil)
@@ -254,7 +254,7 @@ func TestOptimizeProfileIsPreviewOnly(t *testing.T) {
 }
 
 func TestGameTelemetryNeverFabricatesMeasurements(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/game-telemetry", nil)
@@ -311,7 +311,7 @@ func TestGameTelemetryWithoutCatalogReturnsEmpty(t *testing.T) {
 }
 
 func TestDetectedProcessesReportsCatalogGames(t *testing.T) {
-	server := NewUIServer(nil, nil, "")
+	server := newTestUIServer(t, nil, nil, "")
 	handler := server.setupRoutes()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/detected-processes", nil)

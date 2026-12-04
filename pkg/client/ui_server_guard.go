@@ -11,7 +11,9 @@ import (
 // CORS preflight, and the dashboard never grants CORS, so this blocks CSRF
 // against the loopback API. Non-browser callers (curl, scripts, the HUD) must
 // send it too; GET/HEAD/OPTIONS stay open because they are read-only here.
-const dashboardRequestHeader = "X-Ethify-Request"
+// legacyDashboardRequestHeader remains accepted for clients upgraded in place.
+const dashboardRequestHeader = "X-Splixo-Request"
+const legacyDashboardRequestHeader = "X-Ethify-Request"
 
 // isStateChangingMethod reports whether an HTTP method can modify state.
 func isStateChangingMethod(method string) bool {
@@ -75,11 +77,16 @@ func isBrowserExtensionRequest(origin *url.URL, method, path string) bool {
 // custom header. The browser extension is limited to its handoff and cleanup
 // endpoints plus the read-only network and download status APIs.
 func withLocalRequestGuard(next http.Handler) http.Handler {
+	return withLocalRequestGuardExtensionCheck(next, browserNativeHostExtensionRegistered)
+}
+
+func withLocalRequestGuardExtensionCheck(next http.Handler, extensionRegistered func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			parsed, err := url.Parse(origin)
-			if err == nil && isBrowserExtensionRequest(parsed, r.Method, r.URL.Path) {
+			if err == nil && isBrowserExtensionRequest(parsed, r.Method, r.URL.Path) &&
+				extensionRegistered != nil && extensionRegistered(parsed.Host) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Add("Vary", "Origin")
 				next.ServeHTTP(w, r)
@@ -96,7 +103,7 @@ func withLocalRequestGuard(next http.Handler) http.Handler {
 			return
 		}
 
-		if r.Header.Get(dashboardRequestHeader) != "1" {
+		if r.Header.Get(dashboardRequestHeader) != "1" && r.Header.Get(legacyDashboardRequestHeader) != "1" {
 			writeGuardError(w, "missing "+dashboardRequestHeader+" header")
 			return
 		}

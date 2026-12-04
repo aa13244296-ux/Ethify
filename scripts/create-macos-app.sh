@@ -10,7 +10,7 @@ if [ -z "$SRC_BIN" ] || [ -z "$DEST_DIR" ]; then
     exit 1
 fi
 
-APP_DIR="${DEST_DIR}/Ethify.app"
+APP_DIR="${DEST_DIR}/Splixo.app"
 mkdir -p "${APP_DIR}/Contents/MacOS"
 mkdir -p "${APP_DIR}/Contents/Resources"
 
@@ -27,9 +27,9 @@ cat << EOF > "${APP_DIR}/Contents/Info.plist"
     <key>CFBundleIdentifier</key>
     <string>org.thanhnguyen.ethify</string>
     <key>CFBundleName</key>
-    <string>Ethify</string>
+    <string>Splixo</string>
     <key>CFBundleDisplayName</key>
-    <string>Ethify</string>
+    <string>Splixo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

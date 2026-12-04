@@ -1,6 +1,6 @@
-# 🚀 Ethify Relay VPS Deployment & Operations ☁️
+# 🚀 Splixo Relay VPS Deployment & Operations ☁️
 
-> **Step-by-Step Operator Guide for Self-Hosting Ethify**
+> **Step-by-Step Operator Guide for Self-Hosting a Splixo Relay**
 > 🔗 [Back to Project README.md](../README.md) | [🤝 Contributor Guide](../CONTRIBUTING.md) | [Why a Relay is Needed](WHY_VPS.md) | [Legal Disclaimer](DISCLAIMER.md)
 
 ---
@@ -11,13 +11,13 @@
 - 🐧 **Operating System**: Ubuntu 20.04+, Debian 11+, CentOS 8+, Rocky Linux, AlmaLinux 9+, or Arch Linux.
 - ⚙️ **Kernel**: Linux 5.4 or newer with `tun` module support.
 - 🛡️ **Firewall**: `iptables` or `firewalld` with root / `sudo` access.
-- ⚡ **Hardware**: 1 vCPU, 512 MB RAM, 10 GB Disk (Ethify is ultra-lightweight; a $3.50/month VPS can easily support 100+ concurrent players).
+- ⚡ **Hardware**: 1 vCPU, 512 MB RAM, 10 GB Disk (the relay is lightweight; choose capacity based on your traffic).
 
 ---
 
 ## 2. 🌍 Choosing Optimal Worldwide Relay Locations
 
-Ethify supports a global network across 5 continents. Choose a relay location closest to your target game datacenter:
+Splixo supports user-managed relay deployments. Choose a relay location that fits your network path:
 
 | Continent | 📍 Prime Relay Hubs | 🎯 Target Esports & Game Clusters |
 |---|---|---|
@@ -112,7 +112,7 @@ sudo install -m 755 bin/ethify-relay /usr/local/bin/ethify-relay
 Create `/etc/systemd/system/ethify-relay.service`:
 ```ini
 [Unit]
-Description=Ethify Game Booster Relay Daemon
+Description=Splixo Relay Daemon
 After=network.target network-online.target
 Wants=network-online.target
 

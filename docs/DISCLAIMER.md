@@ -8,7 +8,7 @@
 
 ## 1. 🔬 Academic, Research & Educational Scope
 
-**Ethify** is an open-source technical research demonstration exploring:
+**Splixo** is open-source software for managing network adapters, downloads, and optional relay routing:
 - 🔌 **Layer-3 Virtual Network Interfaces**: Architecture and performance of user-space packet rings (`wintun` on Windows, `utun` on macOS, and `/dev/net/tun` on Linux).
 - 🛣️ **Dynamic Routing Table Management**: Safe application and deletion of `store=active` (RAM-only) transient routes to minimize blast radius on client machines.
 - ⚡ **Lightweight UDP Encapsulation**: Performance characteristics of minimal fixed-header binary tunneling with HMAC-SHA256 authenticated handshakes.
@@ -20,11 +20,11 @@ This codebase is provided as free reference material for network engineers, stud
 
 ## 2. 🚫 Zero Game Tampering & Anti-Cheat Ethics
 
-Ethify is strictly a network routing tool. To preserve competitive integrity:
-- ❌ **No Virtual Memory Access**: Ethify never invokes `OpenProcess`, `ReadProcessMemory`, or `WriteProcessMemory`. It cannot read or alter game state.
-- ❌ **No Code / DLL Injection**: Ethify does not inject `.dll` files, load libraries into game addresses, or install API detours/hooks.
-- ❌ **No Socket Hooking (WinDivert / LSP / WFP)**: Unlike traditional tools, Ethify never sits inside the game's internal socket layer.
-- ❌ **No Gameplay Exploits**: Ethify does not alter packet contents, forge timestamps, duplicate inputs, or provide any unfair gameplay advantage.
+Splixo operates on network traffic and does not modify game state:
+- ❌ **No Virtual Memory Access**: Splixo does not invoke `OpenProcess`, `ReadProcessMemory`, or `WriteProcessMemory`.
+- ❌ **No Code / DLL Injection**: Splixo does not inject `.dll` files into third-party applications.
+- ❌ **No Socket Hooking (WinDivert / LSP / WFP)**: Splixo does not hook an application's internal socket layer.
+- ❌ **No Gameplay Exploits**: Splixo does not alter gameplay inputs or provide a gameplay advantage.
 
 ---
 
@@ -35,7 +35,7 @@ Ethify is strictly a network routing tool. To preserve competitive integrity:
 > 
 > Game publishers and anti-cheat developers—including **Riot Games, Valve Corporation, Krafton, Electronic Arts (EA), Activision Blizzard, Ubisoft, Tencent, and BattlEye Innovations**—maintain proprietary, closed-source security solutions (such as **Riot Vanguard, Valve Anti-Cheat, BattlEye, Easy Anti-Cheat, RICOCHET, and ACE**).
 > 
-> 1. **Proprietary Anti-Cheat Autonomy**: Anti-cheat systems use automated behavioral heuristics and telemetry. While Ethify operates purely at the OS network layer (identical to an enterprise VPN), the developers of Ethify **CANNOT guarantee** that a third-party anti-cheat will not flag network proxies or virtual network adapters.
+> 1. **Proprietary Anti-Cheat Autonomy**: Anti-cheat systems use automated behavioral heuristics and telemetry. The developers of Splixo **CANNOT guarantee** that a third-party anti-cheat will not flag network proxies or virtual network adapters.
 > 2. **Terms of Service (ToS) Discretion**: Game publishers retain the unilateral legal right to terminate, suspend, or restrict accounts for any reason, including the use of third-party network routing software.
 > 3. **EXPRESS WAIVER OF LIABILITY**:  
 >    **UNDER NO LEGAL THEORY (WHETHER IN CONTRACT, TORT, NEGLIGENCE, OR OTHERWISE) SHALL THE AUTHORS, REPOSITORY OWNERS, MAINTAINERS, OR CONTRIBUTORS OF ETHIFY BE LIABLE FOR ANY:**
@@ -44,7 +44,7 @@ Ethify is strictly a network routing tool. To preserve competitive integrity:
 >    - 🎖️ **Loss of Competitive Ranks, Match History, or Leaderboard Standing**
 >    - 💸 **Loss of In-Game Currency, Skins, Battle Passes, or Digital Purchases**
 >    - 📉 **Damages, System Instability, or Network Downtime**
-> 4. **User Assumption of Risk**: By using Ethify, you acknowledge that you have read and understood this notice and that **you choose to use this software entirely at your own individual risk and discretion**.
+> 4. **User Assumption of Risk**: By using Splixo, you acknowledge that you have read and understood this notice and that **you choose to use this software entirely at your own individual risk and discretion**.
 
 ---
 
@@ -60,7 +60,7 @@ As stipulated in the **[MIT License](../LICENSE)**:
 
 All game titles, publisher/developer names, trade dress, and associated insignias (including *Valorant*, *Counter-Strike 2*, *PUBG*, *Apex Legends*, *League of Legends*, *The Finals*, *Call of Duty*, *Delta Force*, *Overwatch 2*, *Rainbow Six Siege*, *Dota 2*, and their respective marks belonging to Valve, Riot Games, Electronic Arts, Krafton, Activision, Ubisoft, and TiMi Studio Group) are trademarks or registered trademarks of their respective legal copyright holders.
 
-Ethify is an independent open-source network protocol research tool and kernel latency accelerator. It is **not** endorsed by, affiliated with, sponsored by, or associated with any game developer or publisher. All vector marks in this repository and web UI are reproduced strictly under **Nominative Fair Use** solely to identify game executables and destination routing clusters for end-user network optimization.
+Splixo is an independent open-source network utility. It is **not** endorsed by, affiliated with, sponsored by, or associated with any game developer or publisher.
 
 ---
 

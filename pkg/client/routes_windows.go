@@ -82,6 +82,18 @@ func (r *RouteManager) ConfigureAdapter(tunIfIndex uint32, innerIP netip.Addr, p
 	return nil
 }
 
+func setLocalRouterIPv6Enabled(tunIfIndex uint32, enabled bool) error {
+	state := "disabled"
+	if enabled {
+		state = "enabled"
+	}
+	cmd := fmt.Sprintf("interface ipv6 set interface interface=%d admin=%s store=active", tunIfIndex, state)
+	if err := runNetsh(cmd); err != nil {
+		return fmt.Errorf("%s IPv6 on local-router adapter: %w", state, err)
+	}
+	return nil
+}
+
 // PinRelayRoute pins a /32 route for the VPS relay through the physical network gateway.
 // This prevents the critical routing loop where relay packets could get diverted into the tunnel.
 func (r *RouteManager) PinRelayRoute(relayIP netip.Addr) error {

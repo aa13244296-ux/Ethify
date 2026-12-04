@@ -41,3 +41,39 @@ scratch/
 dist/
 skills-lock.json
 
+# Local application state and copied user data
+**/AppData/
+**/LocalAppData/
+**/user_config.json
+**/Ethifi/resume/
+**/Ethifi Downloads/
+**/Ethify/active-dashboard-address
+**/Ethify/Native Messaging/
+**/.ethifi-resume/
+
+# JavaScript dependencies and generated build output
+**/node_modules/
+build/
+release-artifacts/
+
+# Installer packages
+*.msi
+*.msix
+*.appx
+*.deb
+*.rpm
+*.dmg
+*.pkg
+
+# Test download payloads
+**/test-downloads/
+**/testdata/downloads/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+*.pem
+

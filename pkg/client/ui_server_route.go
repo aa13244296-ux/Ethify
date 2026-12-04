@@ -27,7 +27,7 @@ type routeHop struct {
 	Note     string  `json:"note,omitempty"`
 }
 
-// handleRouteDetail measures the path pieces Ethify can actually observe:
+// handleRouteDetail measures the path pieces Splixo can actually observe:
 // this PC -> local gateway, PC -> relay (direct probe and live tunnel echo),
 // and a public cloud anchor in the game region. The relay -> game server
 // segment is reported as unmeasured instead of being invented.

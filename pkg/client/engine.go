@@ -184,7 +184,7 @@ type anchorProbeResult struct {
 	lossPct float64
 }
 
-// NewEngine initializes the Ethify Client Engine.
+// NewEngine initializes the Splixo client engine.
 func NewEngine(pm *profiles.Manager) (*Engine, error) {
 	clientID, err := protocol.RandomUint64()
 	if err != nil {
@@ -833,8 +833,9 @@ func (e *Engine) ConnectWithNetworks(relayEndpoint string, psk []byte, gameID, r
 			multipath.localAddresses = append(multipath.localAddresses, address.String())
 		}
 		for i, localIP := range selectedAddresses[1:] {
+			interfaceIndex := selectedInterfaceIndices[i+1]
 			path, pathErr := openMultipathPath(
-				relayEndpoint, psk, e.clientID, resp.ClientIP, groupID, localIP, selectedInterfaceIndices[i+1])
+				relayEndpoint, psk, e.clientID, resp.ClientIP, groupID, localIP, interfaceIndex)
 			if pathErr != nil {
 				for _, opened := range multipath.paths {
 					closeMultipathPath(opened)
@@ -849,6 +850,15 @@ func (e *Engine) ConnectWithNetworks(relayEndpoint string, psk []byte, gameID, r
 				return recordErr(pathErr)
 			}
 			multipath.paths = append(multipath.paths, path)
+			multipath.reconnectSpecs = append(multipath.reconnectSpecs, multipathReconnectSpec{
+				localAddr:      localIP,
+				interfaceIndex: interfaceIndex,
+				relayEndpoint:  relayEndpoint,
+				psk:            append([]byte(nil), psk...),
+				clientID:       e.clientID,
+				expectedIP:     resp.ClientIP,
+				groupID:        groupID,
+			})
 		}
 	}
 
@@ -874,7 +884,10 @@ func (e *Engine) ConnectWithNetworks(relayEndpoint string, psk []byte, gameID, r
 
 		// 6. Pin Relay route to prevent routing loops
 		if err := e.routeManager.PinRelayRoute(relayIP); err != nil {
-			log.Printf("[Engine] Warning: pin relay route: %v", err)
+			if adapter != nil {
+				_ = adapter.Close()
+			}
+			return fmt.Errorf("relay route pin failed; refusing to start with loop protection disabled: %w", err)
 		}
 	}
 
@@ -1373,19 +1386,12 @@ func (e *Engine) loopKeepalive(ctx context.Context) {
 				}()
 				return
 			}
-			if reason := e.multipathHealthError(time.Now()); reason != "" {
-				errMsg := reason
+			if removed := e.pruneMultipathPaths(time.Now()); len(removed) > 0 {
+				errMsg := "one or more bonded adapter paths stopped responding; retaining the primary link"
 				e.lastErr.Store(&errMsg)
-				e.mu.Lock()
-				e.state = StateError
-				e.mu.Unlock()
-				go func() {
-					if err := e.Disconnect(); err != nil {
-						log.Printf("[Engine] disconnect after multipath failure: %v", err)
-					}
-				}()
-				return
+				log.Printf("[Engine] Removed %d stale bonded adapter path(s); primary link remains active", len(removed))
 			}
+			e.reconcileMultipathPaths()
 
 			e.mu.Lock()
 			crypto := e.crypto
@@ -1696,7 +1702,8 @@ func (e *Engine) ExecuteSeamlessHandover(candidate *ProbeResult, reason string) 
 
 	// 6. Pin candidate relay IP route via default gateway
 	if err := e.routeManager.PinRelayRoute(candIP); err != nil {
-		log.Printf("[Failover] Warning: pin candidate route: %v", err)
+		_ = newConn.Close()
+		return fmt.Errorf("candidate relay route pin failed; failover aborted: %w", err)
 	}
 
 	// 7. Atomic state swap

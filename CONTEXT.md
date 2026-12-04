@@ -1,6 +1,6 @@
-# Ethify Domain Model & Glossary (CONTEXT.md)
+# Splixo Domain Model & Glossary (CONTEXT.md)
 
-This document establishes the ubiquitous language and architectural domain model for **Ethify**, a high-performance cross-platform gaming VPN split-tunneling booster.
+This document establishes the ubiquitous language and architectural domain model for **Splixo**, a cross-platform multi-adapter download and network-routing application.
 
 ---
 
@@ -8,8 +8,8 @@ This document establishes the ubiquitous language and architectural domain model
 
 | Term | Definition |
 |---|---|
-| **Ethify Client** | The user-space endpoint running on the gamer's computer (`ethify-client`). Handles adapter orchestration, route pinning, process detection, AEAD encryption, FEC parity injection, and UI telemetry. |
-| **Ethify Relay** | The remote high-speed edge server running on Linux (`ethify-relay`). Decapsulates UDP datagrams, applies anti-spoofing validation, NAT MASQUERADE, and forwards packets directly to game datacenters. |
+| **Splixo Client** | The user-space desktop application (`ethify-client`). Handles downloads, adapter selection, local routing, and UI telemetry. |
+| **Splixo Relay** | The optional Linux relay server (`ethify-relay`) for the relay-tunnel feature. |
 | **Virtual Adapter** | The kernel-level virtual network interface on the client machine: **WinTun** on Windows, **utun** on macOS, and **/dev/net/tun** on Linux. |
 | **Split-Tunneling** | Selective routing where only target game datacenter CIDRs are directed across the accelerated tunnel, leaving web browsers, Discord, and streaming on the physical ISP connection. |
 | **Route Pinning** | Installing a specific `/32` host route for the VPS relay through the physical network gateway to prevent routing loops. |

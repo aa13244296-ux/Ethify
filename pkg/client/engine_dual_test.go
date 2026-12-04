@@ -152,8 +152,19 @@ func TestActivateDualAgainstLoopbackRelay(t *testing.T) {
 		t.Fatalf("new relay: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = srv.Start(ctx) }()
+	relayDone := make(chan error, 1)
+	go func() { relayDone <- srv.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-relayDone:
+			if err != nil {
+				t.Errorf("stop loopback relay: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("loopback relay did not stop after context cancellation")
+		}
+	})
 
 	var udpAddr netip.AddrPort
 	deadline := time.Now().Add(5 * time.Second)

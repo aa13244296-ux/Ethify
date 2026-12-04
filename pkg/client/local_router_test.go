@@ -12,7 +12,7 @@ func TestValidateLocalRouterNetworks(t *testing.T) {
 		wantErr  bool
 	}{
 		{name: "no active adapters", wantErr: true},
-		{name: "single active adapter", networks: []DownloadNetwork{{InterfaceIndex: 2, Name: "Ethernet"}}, wantErr: true},
+		{name: "single active adapter", networks: []DownloadNetwork{{InterfaceIndex: 2, Name: "Ethernet"}}},
 		{name: "two active adapters", networks: []DownloadNetwork{{InterfaceIndex: 2, Name: "Ethernet"}, {InterfaceIndex: 7, Name: "Wi-Fi"}}},
 	}
 
@@ -22,7 +22,7 @@ func TestValidateLocalRouterNetworks(t *testing.T) {
 			if (err != nil) != test.wantErr {
 				t.Fatalf("validateLocalRouterNetworks() error = %v, wantErr %t", err, test.wantErr)
 			}
-			if err != nil && !strings.Contains(err.Error(), "two active IPv4 adapters") {
+			if err != nil && !strings.Contains(err.Error(), "at least one active IPv4 adapter") {
 				t.Fatalf("validation error does not explain the adapter requirement: %v", err)
 			}
 		})

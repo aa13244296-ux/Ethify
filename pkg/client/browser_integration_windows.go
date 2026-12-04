@@ -35,7 +35,7 @@ func registerBrowserNativeHost(extensionID string) error {
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate Ethify executable: %w", err)
+		return fmt.Errorf("locate Splixo executable: %w", err)
 	}
 	hostExecutable := browserNativeHostExecutablePath(executable)
 	manifest, err := buildBrowserNativeHostManifest(hostExecutable, extensionID)
