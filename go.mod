@@ -2,13 +2,14 @@ module github.com/aa13244296-ux/ethify
 
 go 1.26.3
 
-require golang.org/x/crypto v0.59.0
+require golang.org/x/crypto v0.59.0 // indirect
 
 require (
 	github.com/anacrolix/dht/v2 v2.23.1-0.20260525063928-ec3a9bd99456
 	github.com/anacrolix/torrent v1.63.0
 	github.com/gen2brain/beeep v0.10.0
 	github.com/getlantern/systray v1.2.2
+	github.com/go-ole/go-ole v1.3.0
 	github.com/wailsapp/wails/v2 v2.17.1
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	golang.org/x/sys v0.50.0
@@ -57,7 +58,6 @@ require (
 	github.com/go-llsqlite/crawshaw v0.5.6-0.20250312230104-194977a03421 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-stack/stack v1.8.0 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/google/btree v1.1.3 // indirect
