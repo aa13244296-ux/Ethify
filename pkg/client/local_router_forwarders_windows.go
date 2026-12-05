@@ -25,7 +25,7 @@ const (
 func installLocalRouterForwarders(s *stack.Stack, handler adapter.TransportHandler) {
 	tcpForwarder := tcp.NewForwarder(s, 0, localRouterTCPMaxConnAttempts, func(request *tcp.ForwarderRequest) {
 		id := request.ID()
-		if isIPv6Address(id.LocalAddress) {
+		if !shouldForwardLocalRouterPacket(id.LocalAddress.AsSlice()) {
 			request.Complete(true)
 			return
 		}
@@ -48,7 +48,7 @@ func installLocalRouterForwarders(s *stack.Stack, handler adapter.TransportHandl
 
 	udpForwarder := udp.NewForwarder(s, func(request *udp.ForwarderRequest) bool {
 		id := request.ID()
-		if isIPv6Address(id.LocalAddress) {
+		if !shouldForwardLocalRouterPacket(id.LocalAddress.AsSlice()) {
 			// An unhandled UDP request lets gVisor generate ICMPv6 Port Unreachable.
 			return false
 		}
@@ -65,10 +65,6 @@ func installLocalRouterForwarders(s *stack.Stack, handler adapter.TransportHandl
 		return true
 	})
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
-}
-
-func isIPv6Address(address tcpip.Address) bool {
-	return len(address.AsSlice()) == 16
 }
 
 func setLocalRouterTCPOptions(s *stack.Stack, endpoint tcpip.Endpoint) {

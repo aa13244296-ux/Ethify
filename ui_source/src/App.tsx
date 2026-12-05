@@ -1794,7 +1794,9 @@ function App() {
         body: JSON.stringify(preset ? { preset } : { executable }),
       });
       if (result.preset === "steam") setProxyLaunchTarget(result.executable);
-      setNotice(`Started ${result.preset === "steam" ? "Steam" : result.executable} with Splixo proxy settings (PID ${result.processId}).`);
+      setNotice(result.preset === "steam"
+        ? `Started Steam through the enabled local router (PID ${result.processId}).`
+        : `Started ${result.executable} with Splixo proxy settings (PID ${result.processId}).`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not launch the app through the proxy.");
     } finally {
@@ -3006,13 +3008,13 @@ function App() {
             <span className="optional-tag">{localProxy.running ? "READY" : "START PROXY FIRST"}</span>
           </div>
           <p>
-            Launches an app with HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY pointed at Splixo.
-            Environment proxy settings only work in apps that honor them; Steam may ignore them.
+          Launches a custom app with HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY pointed at Splixo.
+          Steam launches through the system-wide local router without proxy environment variables.
           </p>
           <div className="proxy-launch-controls">
             <input
               aria-label="Target executable path"
-              disabled={!localProxy.running || proxyBusy || proxyLaunchBusy}
+              disabled={!routerSnapshot.localRouter.active || proxyBusy || proxyLaunchBusy}
               onChange={(event) => setProxyLaunchTarget(event.target.value)}
               placeholder="C:\\Path\\to\\app.exe"
               value={proxyLaunchTarget}

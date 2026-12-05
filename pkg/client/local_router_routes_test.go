@@ -6,6 +6,18 @@ import (
 	"time"
 )
 
+func TestLocalRouterPacketAddressFailClosed(t *testing.T) {
+	if !shouldForwardLocalRouterPacket([]byte{192, 168, 1, 2}) {
+		t.Fatal("IPv4 packet address must be forwarded")
+	}
+	if shouldForwardLocalRouterPacket([]byte{32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}) {
+		t.Fatal("IPv6 packet address must fail closed")
+	}
+	if shouldForwardLocalRouterPacket(nil) {
+		t.Fatal("unknown or malformed packet address must fail closed")
+	}
+}
+
 func TestInstallLocalDefaultRoutesRollsBackOnFailure(t *testing.T) {
 	var added, removed []string
 	wantErr := errors.New("route add failed")

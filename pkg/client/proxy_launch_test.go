@@ -49,6 +49,34 @@ func TestProxyLaunchEnvironmentOverridesExistingProxyVariables(t *testing.T) {
 	}
 }
 
+func TestSteamLaunchEnvironmentDoesNotSetProxyVariables(t *testing.T) {
+	environment := localRouterManagedEnvironment([]string{
+		"PATH=C:\\Windows",
+		"HTTP_PROXY=http://old-http-proxy",
+		"https_proxy=http://old-https-proxy",
+		"all_proxy=socks5://old-socks-proxy",
+		"NO_PROXY=localhost",
+	})
+	values := make(map[string]string)
+	for _, entry := range environment {
+		key, value, found := strings.Cut(entry, "=")
+		if found {
+			values[strings.ToUpper(key)] = value
+		}
+	}
+	for _, variable := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+		if _, exists := values[variable]; exists {
+			t.Errorf("Steam launch inherited or set proxy variable %s", variable)
+		}
+	}
+	if got := values["PATH"]; got != "C:\\Windows" {
+		t.Errorf("PATH = %q, want original value", got)
+	}
+	if got := values["NO_PROXY"]; got != "localhost" {
+		t.Errorf("NO_PROXY = %q, want original value", got)
+	}
+}
+
 func TestResolveSteamExecutableUsesFirstExistingCandidate(t *testing.T) {
 	dir := t.TempDir()
 	executable := filepath.Join(dir, "steam.exe")

@@ -68,17 +68,35 @@ func (u *UIServer) handleProxyLaunch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if u.localProxy == nil {
-		u.localProxy = NewLocalProxyManager()
-	}
 	u.systemProxyMu.Lock()
 	defer u.systemProxyMu.Unlock()
-	if !u.localProxy.Snapshot().Running {
-		writeJSONError(w, http.StatusConflict, "start the local multi-adapter proxy before launching an app through it")
-		return
+	if request.Preset == "steam" {
+		if u.localRouter == nil {
+			writeJSONError(w, http.StatusConflict, "enable the system-wide local router before launching Steam")
+			return
+		}
+		status := u.localRouter.Status()
+		if !status.Active {
+			writeJSONError(w, http.StatusConflict, "enable the system-wide local router before launching Steam")
+			return
+		}
+	} else {
+		if u.localProxy == nil {
+			u.localProxy = NewLocalProxyManager()
+		}
+		if !u.localProxy.Snapshot().Running {
+			writeJSONError(w, http.StatusConflict, "start the local multi-adapter proxy before launching an app through it")
+			return
+		}
 	}
 
-	pid, err := startProxyApp(executable, nil)
+	var pid int
+	var err error
+	if request.Preset == "steam" {
+		pid, err = startLocalRouterManagedApp(executable, nil)
+	} else {
+		pid, err = startProxyApp(executable, nil)
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

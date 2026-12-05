@@ -79,3 +79,29 @@ func startProxyApp(executable string, args []string) (int, error) {
 	}
 	return pid, nil
 }
+
+func localRouterManagedEnvironment(environment []string) []string {
+	result := make([]string, 0, len(environment))
+	for _, entry := range environment {
+		key, _, hasValue := strings.Cut(entry, "=")
+		if hasValue && isProxyLaunchEnvironmentKey(key) {
+			continue
+		}
+		result = append(result, entry)
+	}
+	return result
+}
+
+func startLocalRouterManagedApp(executable string, args []string) (int, error) {
+	command := exec.Command(executable, args...)
+	command.Env = localRouterManagedEnvironment(os.Environ())
+	if err := command.Start(); err != nil {
+		return 0, fmt.Errorf("start %q through the local router: %w", executable, err)
+	}
+
+	pid := command.Process.Pid
+	if err := command.Process.Release(); err != nil {
+		return pid, fmt.Errorf("app started as process %d, but its process handle could not be released: %w", pid, err)
+	}
+	return pid, nil
+}
