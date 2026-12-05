@@ -1,6 +1,6 @@
-# 🌐 Splixo Game Profiles & CIDR Routing Guide 🎮
+# Splixo game profiles and network metadata
 
-> **Comprehensive Network Maps for Competitive Esports & Online Titles**  
+> **Game names, process names, and display-region metadata**
 > 🔗 [Back to Project README.md](../README.md) | [🤝 Contributor Guide](../CONTRIBUTING.md) | [Legal Disclaimer](DISCLAIMER.md)
 
 ---
@@ -10,7 +10,8 @@
 > `configs/profiles.json` is the source of truth. The per-game lists further down are
 > illustrative notes and can lag behind the catalog.
 
-Splixo uses a structured JSON schema to define game metadata, monitored executables, region labels, and server CIDR blocks:
+Splixo uses a structured JSON catalog to define game metadata, process names,
+region labels, and optional address metadata:
 
 ```json
 {
@@ -55,14 +56,14 @@ Splixo uses a structured JSON schema to define game metadata, monitored executab
         }
       ]
     }
-  ],
-  "relays": []
+  ]
 }
 ```
 
-**The relay array must stay empty in the repository.** Splixo ships no public relays and a
-test fails if a bundled `ethify.org` node ever reappears. Each user adds their own relay
-endpoint and PSK in the dashboard; those live in the local user config, never in git.
+These profiles are informational. They do not install routes, redirect game
+traffic, or configure a Splixo server. Valve's Steam Datagram Relay (SDR),
+mentioned in some catalog source labels, is Valve's service and is unrelated
+to Splixo.
 
 ### 🌍 Continent Identifiers
 The `continent` field is a display label. The dashboard groups regions by this exact string, so use the same labels as the catalog:
@@ -75,7 +76,7 @@ The `continent` field is a display label. The dashboard groups regions by this e
 
 ---
 
-## 2. 🎮 Supported Games & Global Server Networks (105 Clusters) 🌐
+## 2. Supported games and catalog metadata
 
 ### 🎯 A. Valorant (Riot Games)
 - 🏢 **Infrastructure**: Hybrid deployment of **Riot Direct** (AS6507) and AWS game server clusters.
@@ -97,7 +98,7 @@ The `continent` field is a display label. The dashboard groups regions by this e
 - 🔍 **Processes Monitored**: `VALORANT-Win64-Shipping.exe`, `RiotClientServices.exe`, `VALORANT.exe`.
 
 ### 💣 B. Counter-Strike 2 (CS2) & Dota 2 (Valve)
-- 🏢 **Infrastructure**: Valve Corporation Autonomous System (AS32590) with **Steam Datagram Relay (SDR)** edge gateways.
+- 🏢 **Infrastructure**: Catalog notes may include Valve's third-party **Steam Datagram Relay (SDR)** edge gateways; Splixo does not operate or connect to these gateways.
 - 🌐 **Regions (5 Continents)**:
   - `apac-sg`: Singapore SDR relays (`103.10.124.0/24`, `155.133.254.0/24`, `162.254.197.0/24`)
   - `apac-hk`: Hong Kong SDR relays (`153.254.86.0/24`, `162.254.193.0/24`)
@@ -165,20 +166,20 @@ The `continent` field is a display label. The dashboard groups regions by this e
 
 ## 3. 🔬 Adding Custom Games & Discovering CIDRs 🔍
 
-Players and developers can add new games through two methods:
+Players and developers can add game metadata through two methods:
 
 ### 🌟 Method A: Dynamic In-App Registration (Zero Coding)
 1. Open the Web Dashboard at `http://127.0.0.1:18889`.
 2. Click **+ Add Custom Game** in the cockpit.
-3. Enter your game's process name (e.g. `CustomGame.exe`) and paste the regional IP CIDRs.
-4. Custom games are saved immediately to local storage and become selectable for split-tunneling.
+3. Enter your game's process name (e.g. `CustomGame.exe`) and optional region/address metadata.
+4. Custom games are saved to local storage and displayed in the dashboard.
 
 ### 🛠️ Method B: Permanent Repository Contribution
 To permanently contribute a game profile, complete regional CIDR map, and vector SVG insignia to the official Splixo distribution:
 👉 **Follow our exhaustive developer walkthrough in [🤝 CONTRIBUTING.md](../CONTRIBUTING.md)**, which covers:
 - Live match packet capture with Resource Monitor, Wireshark, and PowerShell.
-- Cloud ASN lookups (Valve SDR, Riot Direct, AWS, Azure, GCP, Tencent Cloud).
-- Subnet isolation rules to prevent web traffic hijacking.
+- Source checks for public catalog details (Valve SDR, Riot Direct, AWS, Azure, GCP, Tencent Cloud).
+- Tests for profile parsing and display metadata.
 - SVG emblem formatting and Go test validation.
 
 ---
@@ -187,6 +188,5 @@ To permanently contribute a game profile, complete regional CIDR map, and vector
 - 🏠 [**Project README**](../README.md)
 - 🤝 [**Contributor Guide**](../CONTRIBUTING.md)
 - 📐 [**Architecture Overview**](ARCHITECTURE.md)
-- 📡 [**Protocol Specification**](PROTOCOL.md)
 - 🚀 [**Deployment Guide**](DEPLOYMENT.md)
 - ⚖️ [**Legal Disclaimer**](DISCLAIMER.md)

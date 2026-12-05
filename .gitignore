@@ -1,5 +1,4 @@
 # Binaries and executables
-bin/ethify-relay*
 bin/ethify-client*
 *.exe
 *.dll

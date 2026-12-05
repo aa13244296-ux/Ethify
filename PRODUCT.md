@@ -12,7 +12,7 @@ Desktop users on Windows, Linux, and macOS who want to manage downloads and rout
 
 ## Product Purpose
 
-Splixo is an internet manager for Windows. It can accelerate supported HTTP downloads by fetching separate byte ranges over multiple network adapters, manage resumable downloads and torrents, and route separate connections across adapters. Its per-connection router does not split a single arbitrary TCP/UDP connection; true multipath bonding requires a compatible remote relay.
+Splixo is a desktop internet manager. It can accelerate supported HTTP downloads by fetching separate byte ranges over multiple network adapters, manage resumable downloads and torrents, and distribute separate connections across adapters with a local proxy or system-wide router. It has no remote relay/server component and does not split a single arbitrary TCP/UDP connection.
 
 ## Positioning
 
@@ -31,7 +31,7 @@ Splixo runs as a native desktop window on Windows, Linux, and macOS. The Go clie
 - Optional system routing where a platform backend is available; routing distributes separate outbound flows across active physical adapters.
 - Chromium browser-extension support for handing supported downloads to Splixo.
 - A frameless native desktop window, system tray, notifications, and native file dialogs on supported desktop platforms.
-- No claim that a single arbitrary connection (such as one Steam transfer) is bonded across links; a compatible multipath relay is required for that behavior.
+- No claim that a single arbitrary connection (such as one Steam transfer) is bonded across links; local routing distributes independent flows only.
 
 ## Brand Commitments
 

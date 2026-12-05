@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > Entries labeled `Ethify` are product releases. Unlabeled entries below the Ethify
 > releases are retained historical development notes.
+> Historical relay/server entries describe code and release assets that were later
+> removed; they are not current Splixo features.
 
 ---
 
@@ -20,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added a Windows x64 setup installer and a Debian/Ubuntu amd64 package to the GitHub release workflow.
 - Updated release publishing to upload assets directly to `aa13244296-ux/Ethify`.
-- Added release checksums and retained portable Windows, Linux, macOS, and relay archives.
+- Added release checksums and portable Windows, Linux, macOS, and historical relay archives.
 
 ### Download and torrent queues
 

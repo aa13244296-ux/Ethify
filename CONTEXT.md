@@ -1,30 +1,27 @@
-# Splixo Domain Model & Glossary (CONTEXT.md)
+# Splixo domain model
 
-This document establishes the ubiquitous language and architectural domain model for **Splixo**, a cross-platform multi-adapter download and network-routing application.
+Splixo is a desktop application for managing downloads and local network
+paths. It has no relay service, remote tunnel, or server-side session.
 
----
-
-## 1. Core Ubiquitous Language
-
-| Term | Definition |
+| Term | Meaning |
 |---|---|
-| **Splixo Client** | The user-space desktop application (`ethify-client`). Handles downloads, adapter selection, local routing, and UI telemetry. |
-| **Splixo Relay** | The optional Linux relay server (`ethify-relay`) for the relay-tunnel feature. |
-| **Virtual Adapter** | The kernel-level virtual network interface on the client machine: **WinTun** on Windows, **utun** on macOS, and **/dev/net/tun** on Linux. |
-| **Split-Tunneling** | Selective routing where only target game datacenter CIDRs are directed across the accelerated tunnel, leaving web browsers, Discord, and streaming on the physical ISP connection. |
-| **Route Pinning** | Installing a specific `/32` host route for the VPS relay through the physical network gateway to prevent routing loops. |
-| **Session Crypto** | ChaCha20-Poly1305 Authenticated Encryption with Associated Data (AEAD) with monotonic 64-bit anti-replay counter, negotiated via HMAC-SHA256 handshake. |
-| **Systematic FEC** | Forward Error Correction using adaptive XOR parity blocks (e.g., 8:1 ratio) to recover dropped game packets with zero round-trip latency overhead. |
-| **Packet Hedging** | Selective duplication of small critical game input packets ($\le 256$ bytes) during network degradation periods to eliminate jitter. |
-| **Hysteresis Failover** | Intelligent relay switching requiring a minimum percentage score improvement (e.g. 15%) and cooldown timer to prevent route flapping. |
-| **L4 Smart Filter** | Layer-4 transport inspection that routes UDP gaming loop packets through the tunnel while letting bulky TCP (HTTP/HTTPS) patch downloads bypass the tunnel. |
-| **In-Game Mini HUD** | An optional, draggable glassmorphism on-screen widget displaying real-time ping, packet loss, and relay status. |
+| **Client** | The desktop app in `cmd/ethify-client`; it hosts the local dashboard and coordinates supported features. |
+| **Adapter binding** | Selecting a physical network interface for an individual outbound connection. |
+| **Range download** | Multiple independent HTTP requests for byte ranges of one file, when the origin supports ranges. |
+| **Local proxy** | A loopback service that forwards supported TCP connections directly through selected local adapters. |
+| **System-wide local router** | Opt-in packet forwarding through a local Wintun adapter on Windows or TUN device on Linux. |
+| **Game profile** | Dashboard metadata for a game, its process names, and display regions; it does not install game routes. |
+| **IPv6 fail-closed** | Preventing unsupported IPv6 traffic from escaping through an unintended path while the local router is active. |
 
----
+## Boundaries
 
-## 2. Invariants & Boundaries
-
-1. **Anti-Spoofing Invariant**: The Relay strictly drops packets whose inner source IPv4 does not match the authenticated session's inner IP.
-2. **Replay Invariant**: All post-handshake AEAD packets must possess a monotonically advancing sequence counter within the sliding replay window.
-3. **Clean Teardown Invariant**: All installed kernel routes must be unpinned and deleted prior to closing the virtual adapter, avoiding orphan routes or connection loss.
-4. **Zero-Lock Data Plane**: High-throughput packet pumps must never allocate heap memory per packet or acquire global mutex locks on the hot path.
+- A connection can use a selected adapter; independent connections can use
+  different adapters.
+- Multi-link HTTP range downloads require server range support and
+  reachability over the selected interfaces.
+- The local router distributes separate flows and does not bond one arbitrary
+  TCP or UDP connection across links.
+- The operating system's route and adapter state is changed only for the
+  opt-in local-router feature, with cleanup paths for disable and failure.
+- User configuration and download state remain under their established
+  legacy storage paths for compatibility.

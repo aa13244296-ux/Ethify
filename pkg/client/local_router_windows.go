@@ -1164,7 +1164,7 @@ func localTCPStream(dst, src net.Conn, direction string, wg *sync.WaitGroup) {
 	buf := buffer.Get(buffer.RelayBufferSize)
 	defer func() {
 		if err := buffer.Put(buf); err != nil {
-			log.Printf("[Local Router] Return TCP relay buffer: %v", err)
+			log.Printf("[Local Router] Return TCP buffer: %v", err)
 		}
 	}()
 	if _, err := io.CopyBuffer(dst, src, buf); err != nil {

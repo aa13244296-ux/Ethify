@@ -58,7 +58,7 @@ func (r *RouteManager) ConfigureAdapter(tunIfIndex uint32, innerIP netip.Addr, p
 	cmdNoIPv6 := fmt.Sprintf("interface ipv6 set interface interface=%d admin=disabled store=active",
 		tunIfIndex)
 	if err := runNetsh(cmdNoIPv6); err != nil {
-		return fmt.Errorf("disable IPv6 on tunnel adapter: %w", err)
+		return fmt.Errorf("disable IPv6 on local-router adapter: %w", err)
 	}
 
 	return nil

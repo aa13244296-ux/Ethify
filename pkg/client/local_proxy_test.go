@@ -172,7 +172,7 @@ func TestLocalProxySOCKS5Connect(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(got) != "ok" {
-		t.Fatalf("SOCKS tunnel response = %q, want %q", got, "ok")
+		t.Fatalf("SOCKS proxy response = %q, want %q", got, "ok")
 	}
 }
 

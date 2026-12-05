@@ -1,6 +1,6 @@
 # Splixo
 
-Splixo is a free, open-source multi-WAN connection manager and multi-thread downloader for Windows and Linux. It can use Wi-Fi, Ethernet, or USB-tethered adapters together for supported parallel transfers, including HTTP(S) byte-range downloads and separate torrent peer connections. Its local proxy and Windows router distribute separate network flows; Splixo does not bond a single TCP connection or promise lower gaming ping.
+Splixo is a free, open-source multi-WAN connection manager and multi-thread downloader for Windows and Linux. It can use Wi-Fi, Ethernet, or USB-tethered adapters together for supported parallel transfers, including HTTP(S) byte-range downloads and separate torrent peer connections. Its local proxy and optional system-wide router distribute separate network flows; Splixo does not bond a single TCP connection or promise lower gaming ping.
 
 Splixo is the visible product name. The existing GitHub repository URL and legacy executable, storage, and browser-integration identifiers remain unchanged to preserve upgrades and existing integrations.
 
@@ -35,14 +35,14 @@ The Linux installer is a Debian/Ubuntu `.deb` package available from the [latest
 sudo apt install ./splixo_*_amd64.deb
 ```
 
-Then launch **Splixo** from your desktop's application menu. The package installs the dashboard, direct HTTP(S) range downloads, torrents, and relay client. Linux adapter meters read the kernel's per-interface byte counters. Splixo binds outgoing transfer sockets to selected physical adapters; if Linux denies interface binding, the transfer reports the socket error instead of silently using another route. The system-wide Wintun router remains Windows-only.
+Then launch **Splixo** from your desktop's application menu. The package installs the dashboard, direct HTTP(S) range downloads, torrents, and the Linux TUN-based local router. Linux adapter meters read the kernel's per-interface byte counters. Splixo binds outgoing transfer sockets to selected physical adapters; if Linux denies interface binding, the transfer reports the socket error instead of silently using another route. Enabling the system-wide router on Linux requires root or `CAP_NET_ADMIN` and `CAP_NET_RAW`; Windows uses the packaged Wintun adapter and requires administrator approval.
 
 ```bash
 make client-linux
 ./bin/ethify-client-linux-amd64
 ```
 
-Direct downloads can use one active physical IPv4 adapter; select two or more to distribute ranges across links. The server must support HTTP byte ranges and be reachable over every selected adapter. Linux torrents distribute separate peer connections over selected adapters; one peer connection is not split. The system-wide Wintun router remains Windows-only.
+Direct downloads can use one active physical IPv4 adapter; select two or more to distribute ranges across links. The server must support HTTP byte ranges and be reachable over every selected adapter. Linux torrents distribute separate peer connections over selected adapters; one peer connection is not split. The Linux system-wide router uses a local TUN device; Wintun is the Windows backend.
 
 ## Local multi-adapter proxy
 
@@ -83,7 +83,7 @@ The **Torrents** tab accepts magnet links and direct HTTP(S) `.torrent` URLs. Sp
 
 ## System-wide local router
 
-On Windows, run Splixo as Administrator and enable **System-wide local router** to route IPv4 traffic through a local Wintun adapter and a gVisor TCP/IP stack. One active IPv4 adapter is enough to start; when another adapter connects, Splixo automatically adds it to the egress pool for new connections without restarting the router. Splixo opens separate outbound TCP and UDP flows directly over the active physical adapters, selecting the adapter with the lowest recent egress throughput and then the fewest active flows. The dashboard reports router egress flows and measured rates per adapter. A failed adapter is deprioritized for four seconds before it is probed again. The router supports up to 512 concurrent live egress connections and closes TCP flows after 30 seconds without successful I/O. Optional per-adapter rate caps limit combined upload and download traffic routed through Wintun on that adapter; direct traffic outside the router is unaffected, and zero means unlimited. The router does not use a remote relay. The feature must remain off unless deliberately enabled, and it cannot run at the same time as the relay tunnel.
+Enable **System-wide local router** only when you intend to route traffic through Splixo. Windows uses a local Wintun adapter and gVisor TCP/IP stack; Linux uses a local TUN device. The router opens separate outbound TCP and UDP flows directly over active physical adapters, selecting an adapter using recent egress throughput and active-flow counts. New adapters can join without restarting the router. The dashboard reports router egress flows and measured rates per adapter. A failed adapter is temporarily deprioritized. The router bounds concurrent egress connections and closes idle TCP flows; optional per-adapter rate caps apply only to traffic routed through it. This is local flow distribution: there is no remote relay or server, and one existing connection is never split across links.
 
 This is per-connection load balancing, not bonding one connection. If Steam opens several independent TCP flows while the router is active, Splixo can place those flows on different adapters; a single Steam flow cannot be split and Steam may instead be limited by its CDN, account, or network policy. ForceBindIP-style process binding selects one interface for a process and does not itself merge link speeds, so Splixo keeps multi-adapter routing at the flow level rather than pinning Steam to one link. If an adapter disconnects, established flows using it can fail; new flows can use the remaining active adapter. IPv6 traffic is not included in this IPv4 router. The split-default routes are temporary (not persistent); Splixo removes stale routes from a prior crashed session before starting, and removes its routes when the switch is turned off or Splixo exits. Flow workers and outbound dials are bounded to limit resource use during connection churn.
 

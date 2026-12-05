@@ -2930,7 +2930,7 @@ function App() {
         <div className="system-mode-icon"><Icon name="link" size={18} /></div>
         <div className="local-proxy-copy">
           <div className="system-mode-title">
-            <h2>Local Multi-Adapter Proxy (No Relay Needed)</h2>
+            <h2>Local Multi-Adapter Proxy</h2>
             <span className="optional-tag">{localProxy.running ? "RUNNING" : "LOCAL TCP"}</span>
           </div>
           <p>Balances new TCP connections across selected adapters. Configure an app to use either proxy; this is not a full tunnel and does not proxy UDP.</p>

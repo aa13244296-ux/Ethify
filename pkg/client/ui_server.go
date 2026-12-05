@@ -793,8 +793,6 @@ func (u *UIServer) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
-// ── SQUAD ROOM REAL-TIME SIGNALING ──
-
 // ── BUFFERBLOAT & LATENCY UNDER LOAD DIAGNOSTIC ──
 
 func (u *UIServer) handleDiagnoseBufferbloat(w http.ResponseWriter, r *http.Request) {

@@ -95,10 +95,8 @@ jobs:
         run: |
           mkdir -p dist
 
-          # 1. Linux amd64 Client & Relay
+          # 1. Linux amd64 client
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-client-linux-amd64 ./cmd/ethify-client
-          GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-relay ./cmd/ethify-relay
-
 
       - name: 📦 Build Debian installer
         env:
@@ -122,14 +120,6 @@ jobs:
           cp -r configs pack-linux/
           cp README.md LICENSE pack-linux/
           tar -czvf release-artifacts/splixo-${TAG}-linux-amd64.tar.gz -C pack-linux .
-
-          # ☁️ Linux Relay Server TAR.GZ
-          mkdir -p pack-relay
-          cp dist/ethify-relay pack-relay/
-          cp scripts/install-relay.sh pack-relay/
-          cp docker-compose.yml Dockerfile pack-relay/
-          cp README.md LICENSE pack-relay/
-          tar -czvf release-artifacts/splixo-relay-${TAG}-linux-amd64.tar.gz -C pack-relay .
 
       - name: Upload Linux release assets
         uses: actions/upload-artifact@v4

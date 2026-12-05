@@ -1,14 +1,6 @@
-.PHONY: all relay client test clean
+.PHONY: all client client-mac client-linux test clean
 
-all: relay client
-
-relay:
-	@echo "==> Building Ethify Relay (Linux amd64)..."
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ethify-relay ./cmd/ethify-relay
-
-relay-arm64:
-	@echo "==> Building Ethify Relay (Linux arm64)..."
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ethify-relay-arm64 ./cmd/ethify-relay
+all: client
 
 client:
 	@echo "==> Building Ethifi Client (Windows amd64)..."
@@ -27,4 +19,4 @@ test:
 	go test -v ./...
 
 clean:
-	rm -rf bin/ethify-relay bin/ethify-relay-arm64 bin/ethify-client.exe
+	rm -f bin/ethify-client.exe bin/ethify-client-linux-amd64 bin/ethify-client-darwin-arm64

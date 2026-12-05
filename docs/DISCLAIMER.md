@@ -1,18 +1,18 @@
 # ⚖️ Legal Disclaimer & Ban Liability Waiver 🛡️
 
 > [!CAUTION]
-> **CRITICAL LEGAL NOTICE: PLEASE READ THIS DOCUMENT IN ITS ENTIRETY PRIOR TO INSTALLING, COMPILING, OR EXECUTING ETHIFY.**
+> **PLEASE READ THIS DOCUMENT BEFORE INSTALLING, COMPILING, OR EXECUTING SPLIXO.**
 > 🔗 [Back to Project README.md](../README.md) | [🤝 Contributor Guide](../CONTRIBUTING.md)
 
 ---
 
 ## 1. 🔬 Academic, Research & Educational Scope
 
-**Splixo** is open-source software for managing network adapters, downloads, and optional relay routing:
-- 🔌 **Layer-3 Virtual Network Interfaces**: Architecture and performance of user-space packet rings (`wintun` on Windows, `utun` on macOS, and `/dev/net/tun` on Linux).
-- 🛣️ **Dynamic Routing Table Management**: Safe application and deletion of `store=active` (RAM-only) transient routes to minimize blast radius on client machines.
-- ⚡ **Lightweight UDP Encapsulation**: Performance characteristics of minimal fixed-header binary tunneling with HMAC-SHA256 authenticated handshakes.
-- 🐧 **Zero-Copy Kernel NAT**: Benchmarking Linux kernel `iptables` MASQUERADE and TCP MSS clamping over virtual interfaces.
+**Splixo** is open-source desktop software for managing downloads, network adapters, and optional local traffic routing:
+- 🔌 **Local Virtual Interfaces**: Wintun on Windows and TUN on Linux for the local-router feature.
+- 🛣️ **Local Route Management**: Adds and removes routes needed by the opt-in local router.
+- ⚡ **Adapter-Bound Connections**: Uses local operating-system interface selection for supported connections and range downloads.
+- 📥 **Download and Torrent Management**: Provides pause, resume, and queue features where supported by the relevant protocol.
 
 This codebase is provided as free reference material for network engineers, students, and systems researchers.
 
@@ -68,6 +68,5 @@ Splixo is an independent open-source network utility. It is **not** endorsed by,
 - 🏠 [**Project README**](../README.md)
 - 🤝 [**Contributor Guide**](../CONTRIBUTING.md)
 - 📐 [**Architecture Overview**](ARCHITECTURE.md)
-- 📡 [**Protocol Specification**](PROTOCOL.md)
 - 🚀 [**Deployment Guide**](DEPLOYMENT.md)
 - 🌐 [**Game Profiles & CIDRs**](PROFILES.md)

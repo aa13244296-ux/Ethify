@@ -1,185 +1,47 @@
-# 🚀 Splixo Relay VPS Deployment & Operations ☁️
+# Client deployment and local operation
 
-> **Step-by-Step Operator Guide for Self-Hosting a Splixo Relay**
-> 🔗 [Back to Project README.md](../README.md) | [🤝 Contributor Guide](../CONTRIBUTING.md) | [Why a Relay is Needed](WHY_VPS.md) | [Legal Disclaimer](DISCLAIMER.md)
+Splixo is a local desktop application. There is no relay daemon or remote
+server to deploy.
 
----
+## Requirements
 
-## 1. 📋 System Requirements
+- **Windows:** WebView2 Runtime. Administrator approval is required when
+  enabling the system-wide Wintun router.
+- **Linux:** GTK and WebKitGTK development/runtime libraries for the desktop
+  client. Enabling the system-wide TUN router requires root or the necessary
+  `CAP_NET_ADMIN` and `CAP_NET_RAW` capabilities.
+- **macOS:** The desktop client uses the native WebKit web view. System-wide
+  router support depends on the platform backend available in the build.
 
-- 💻 **Virtualization**: KVM, Xen, or Bare Metal. *(OpenVZ and basic LXC containers cannot create TUN interfaces and are not supported).*
-- 🐧 **Operating System**: Ubuntu 20.04+, Debian 11+, CentOS 8+, Rocky Linux, AlmaLinux 9+, or Arch Linux.
-- ⚙️ **Kernel**: Linux 5.4 or newer with `tun` module support.
-- 🛡️ **Firewall**: `iptables` or `firewalld` with root / `sudo` access.
-- ⚡ **Hardware**: 1 vCPU, 512 MB RAM, 10 GB Disk (the relay is lightweight; choose capacity based on your traffic).
+Downloads and local proxy features do not require enabling the system-wide
+router. To make a download use several adapters, select the adapters in the
+download dialog; the origin must support HTTP ranges for splitting.
 
----
+## Build from source
 
-## 2. 🌍 Choosing Optimal Worldwide Relay Locations
+From the repository root:
 
-Splixo supports user-managed relay deployments. Choose a relay location that fits your network path:
-
-| Continent | 📍 Prime Relay Hubs | 🎯 Target Esports & Game Clusters |
-|---|---|---|
-| **Asia-Pacific (APAC)** 🌏 | 🇸🇬 **Singapore (SGP)**<br>🇯🇵 **Tokyo (TYO)**<br>🇭🇰 **Hong Kong (HKG)**<br>🇰🇷 **Seoul (SEL)**<br>🇦🇺 **Sydney (SYD)** | Valorant SEA/JP/KR, CS2 SDR Singapore/Tokyo, PUBG Asia, Apex SG/Tokyo, LoL VNG/Riot Direct, Delta Force |
-| **Europe (EU)** 🌍 | 🇩🇪 **Frankfurt (FRA)**<br>🇬🇧 **London (LON)**<br>🇫🇷 **Paris (CDG)**<br>🇫🇮 **Helsinki (HEL)**<br>🇪🇸 **Madrid (MAD)** | CS2 EU North/West, Valorant EU Central/West, The Finals Frankfurt, Rainbow Six Siege EU, Dota 2 EU |
-| **North America (NA)** 🌎 | 🇺🇸 **US-East (N. Virginia - IAD)**<br>🇺🇸 **US-West (Oregon - PDX / San Jose)**<br>🇺🇸 **US-Central (Dallas - DFW)** | Apex NA East/West, Warzone Demonware US, CS2 NA, Valorant NA, Overwatch 2 NA, Rainbow Six NA |
-| **South America (SA)** 🌎 | 🇧🇷 **São Paulo (GRU)**<br>🇨🇱 **Santiago (SCL)** | CS2 South America, Valorant Brazil, League of Legends BR, PUBG South America |
-| **Middle East & Africa (MENA)** 🌍 | 🇧🇭 **Bahrain (BAH)**<br>🇦🇪 **Dubai (DXB)**<br>🇿🇦 **Johannesburg (JNB)** | Valorant Middle East, Apex Bahrain, CS2 Dubai, Fortnite Middle East |
-
----
-
-## 3. ⚡ 1-Click Automated Relay Deployment 🏁
-
-### 🐧 Option A: Deploy on Linux VPS (Ubuntu, Debian, CentOS, Rocky, Arch)
-
-Run this single command as `root` (or with `sudo`) in your VPS terminal:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/aa13244296-ux/Ethify/main/scripts/install-relay.sh | sudo bash
+```sh
+go build ./...
+go test ./... -timeout 120s
 ```
 
-**Step-by-step what the Linux installer does automatically:**
-1. 🔌 **Checks TUN Support**: Ensures `/dev/net/tun` exists in your kernel.
-2. 🔧 **Tunes Kernel Network Parameters**:
-   ```ini
-   net.ipv4.ip_forward = 1
-   net.ipv4.conf.all.rp_filter = 2
-   net.core.rmem_max = 8388608
-   net.core.wmem_max = 8388608
-   ```
-3. 🛡️ **Sets Up Firewall & Masquerade**: Adds `iptables` NAT MASQUERADE for the `10.88.0.0/24` tunnel subnet and enables TCP MSS clamping so game packets never fragment.
-4. 🔑 **Generates Pre-Shared Key (PSK)**: Generates a cryptographically strong 32-character random key stored at `/etc/ethify/psk.key`.
-5. 📦 **Installs Binary**: Downloads and installs `ethify-relay` to `/usr/local/bin/ethify-relay`.
-6. ⚙️ **Registers Systemd Service**: Creates `/etc/systemd/system/ethify-relay.service` and activates it immediately.
-7. 📋 **Prints Connection Details**: Outputs the relay endpoint, UDP port and the generated PSK. Add these in the dashboard with **+ Add Node**; a relay cannot be probed or used without its PSK.
+To run the client in a desktop environment:
 
----
-
-### 🪟 Option B: Windows or macOS hosting — not supported
-
-Relay hosting requires a Linux kernel TUN device (`/dev/net/tun`) plus `iptables`/NAT
-forwarding. Windows and macOS cannot host a relay; `scripts/install-relay.ps1` exits with
-an explanation instead of installing a broken service. Use a small Linux VPS (KVM) — see
-the requirements above.
-
----
-
-## 4. 🛠️ Manual Deployment Step-by-Step 🧑‍💻
-
-If you prefer configuring your server manually:
-
-### 🔧 Step 1: Enable IP Forwarding
-Create `/etc/sysctl.d/99-ethify.conf`:
-```ini
-net.ipv4.ip_forward = 1
-net.ipv4.conf.all.rp_filter = 2
-net.ipv4.conf.default.rp_filter = 2
-net.core.rmem_max = 8388608
-net.core.wmem_max = 8388608
-```
-Apply settings:
-```bash
-sudo sysctl -q --system
+```sh
+go run ./cmd/ethify-client
 ```
 
-### 🛡️ Step 2: Configure NAT Masquerade
-Assuming your public network interface is `eth0`:
-```bash
-# Allow incoming UDP on relay port (default 51820)
-sudo iptables -I INPUT 1 -p udp --dport 51820 -j ACCEPT
+The dashboard is served locally at `http://127.0.0.1:18889` by default.
 
-# Forwarding rules between TUN (10.88.0.0/24) and WAN
-sudo iptables -I FORWARD 1 -s 10.88.0.0/24 -o eth0 -j ACCEPT
-sudo iptables -I FORWARD 2 -d 10.88.0.0/24 -i eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT
+## Router diagnostics
 
-# Enable NAT MASQUERADE
-sudo iptables -t nat -I POSTROUTING 1 -s 10.88.0.0/24 -o eth0 -j MASQUERADE
+Enable the local router only when needed. If elevation is missing, restart
+with the platform's administrator/root mechanism and retry. Check the
+dashboard's router status and diagnostics for adapter, route, and forwarding
+errors. Disabling the router should remove routes and close the virtual
+adapter; if cleanup fails, retain the diagnostic output for troubleshooting.
 
-# Enable TCP MSS Clamping
-sudo iptables -t mangle -I FORWARD 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-```
-
-### 📦 Step 3: Build & Install Binary
-```bash
-git clone https://github.com/aa13244296-ux/Ethify.git
-cd ethify
-make relay
-sudo install -m 755 bin/ethify-relay /usr/local/bin/ethify-relay
-```
-
-### ⚙️ Step 4: Configure Systemd Unit
-Create `/etc/systemd/system/ethify-relay.service`:
-```ini
-[Unit]
-Description=Splixo Relay Daemon
-After=network.target network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/ethify-relay -listen :51820 -tun ethify0 -subnet 10.88.0.0/24 -psk-file /etc/ethify/psk.key
-Restart=always
-RestartSec=3s
-LimitNOFILE=65536
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
-
-[Install]
-WantedBy=multi-user.target
-```
-Start and enable:
-```bash
-sudo mkdir -p /etc/ethify
-echo "your_secret_psk_key_here" | sudo tee /etc/ethify/psk.key
-sudo chmod 600 /etc/ethify/psk.key
-
-sudo systemctl daemon-reload
-sudo systemctl enable --now ethify-relay
-```
-
----
-
-## 5. 🐳 Docker Deployment 📦
-
-Deploying with Docker Compose:
-
-```bash
-git clone https://github.com/aa13244296-ux/Ethify.git
-cd ethify
-
-# Set custom Pre-Shared Key
-export ETHIFY_PSK="your_custom_psk"
-
-# Launch container in background
-docker compose up -d
-```
-
----
-
-## 6. 🔍 Maintenance & Troubleshooting 🩺
-
-### 📜 Inspect Live Service Logs:
-```bash
-sudo journalctl -u ethify-relay -f
-```
-
-### 👥 Check Active Handshakes & Player Count:
-```bash
-sudo journalctl -u ethify-relay | grep "Handshake OK"
-```
-
-### 🔌 Verify TUN Interface State:
-```bash
-ip addr show dev ethify0
-```
-
----
-
-🔗 **Navigation**:
-- 🏠 [**Project README**](../README.md)
-- 🤝 [**Contributor Guide**](../CONTRIBUTING.md)
-- 📐 [**Architecture Overview**](ARCHITECTURE.md)
-- 📡 [**Protocol Specification**](PROTOCOL.md)
-- 🌐 [**Game Profiles & CIDRs**](PROFILES.md)
-- ⚖️ [**Legal Disclaimer**](DISCLAIMER.md)
+The router distributes independent flows. It does not tunnel traffic to a
+VPS, provide a new internet route beyond the user's existing providers, or
+bond one TCP/UDP connection across Wi-Fi and Ethernet.

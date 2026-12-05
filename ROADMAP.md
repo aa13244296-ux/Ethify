@@ -24,15 +24,21 @@ Splixo is a Windows internet manager for multi-adapter downloads and traffic. Th
 
 ## Later
 
-- **Later** — Evaluate a compatible multipath relay for splitting one transfer across links. The current local router distributes separate connections; it does not bond one TCP connection or promise equal Wi-Fi/Ethernet rates.
 - **Later** — Investigate a signed Windows installer after establishing a trusted code-signing identity.
+
+## Removed from scope
+
+- **Removed** — Multipath relay tunnels; the product has no remote server component.
+- **Removed** — Shared relay sessions.
+- **Removed** — Adapter-bound tunnel paths.
+- **Removed** — Bonded-tunnel validation.
 
 ## Current constraints
 
 - Downloads can use multiple adapters only when the server supports byte ranges and is reachable on each selected link.
 - The local router balances new IPv4 flows. Existing flows stay on their selected adapter and may fail if that link disconnects.
 - Steam decides its own CDN connections and may ignore proxy environment settings. Splixo cannot override a network provider's Steam access policy.
-- ForceBindIP-style process binding selects one interface for a process; it does not merge multiple links for one transfer. Splixo instead distributes independent flows through its system-wide router.
+- ForceBindIP-style process binding selects one interface for a process; it does not merge multiple links for one transfer. Splixo instead distributes independent flows through its local router.
 
 ## Public discovery
 

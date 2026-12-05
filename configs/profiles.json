@@ -958,15 +958,5 @@
         }
       ]
     }
-  ],
-  "relays": [
-    {
-      "id": "test-secret-relay",
-      "name": "Test Secret Relay",
-      "location": "",
-      "endpoint": "198.51.100.10:4433",
-      "psk": "super-secret-psk",
-      "tier": "custom"
-    }
   ]
 }
