@@ -30,6 +30,8 @@ type UIServer struct {
 	torrents                     *TorrentManager
 	browserIntegrationMu         sync.Mutex
 	browserIntegrationLastSeen   time.Time
+	browserDuplicateMu           sync.Mutex
+	browserDuplicateHandoffs     []browserDuplicateHandoff
 	systemTraffic                *systemTrafficMeter
 	localProxy                   *LocalProxyManager
 	localRouter                  localSystemRouter
@@ -85,9 +87,10 @@ func NewUIServer(pm *profiles.Manager, webDir string) *UIServer {
 		}
 	}
 
+	downloads := NewDownloadManager(defaultDownloadDirectory())
 	server := &UIServer{
 		profileMgr:    pm,
-		downloads:     NewDownloadManager(defaultDownloadDirectory()),
+		downloads:     downloads,
 		torrents:      torrentManager,
 		systemTraffic: newSystemTrafficMeter(),
 		localProxy:    NewLocalProxyManager(),
@@ -96,6 +99,7 @@ func NewUIServer(pm *profiles.Manager, webDir string) *UIServer {
 		webDir:        webDir,
 		configStore:   cs,
 	}
+	connectTransferManagers(server.downloads, server.torrents)
 	server.downloads.autoResumePaused(context.Background())
 	server.torrents.autoResumePaused(context.Background())
 	return server
@@ -111,6 +115,7 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/download-location", u.handleDownloadLocation)
 	mux.HandleFunc("/api/browser-integration", u.handleBrowserIntegration)
 	mux.HandleFunc("/api/browser-integration/heartbeat", u.handleBrowserIntegrationHeartbeat)
+	mux.HandleFunc("/api/browser-downloads/pending", u.handleBrowserDuplicateHandoff)
 	mux.HandleFunc("/api/system-traffic", u.handleSystemTraffic)
 	mux.HandleFunc("/api/downloads", u.handleDownloads)
 	mux.HandleFunc("/api/downloads/probe", u.handleDownloadProbe)

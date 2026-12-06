@@ -722,19 +722,11 @@ h1 {
 }
 
 .transfer-table tbody tr.selected {
-  background: #192536;
+  background: #192630;
 }
 
 .transfer-table tbody tr {
   user-select: none;
-}
-
-.transfer-row-checkbox {
-  width: 13px;
-  height: 13px;
-  margin: 0 7px 0 0;
-  vertical-align: -2px;
-  accent-color: #49c9aa;
 }
 
 .transfer-name {
@@ -2008,6 +2000,50 @@ h1 {
   --green-soft: #0e2c29;
   --amber: #e4ad55;
   --amber-soft: #302516;
+  --scrollbar-track: #0b111a;
+  --scrollbar-thumb: #344256;
+  --scrollbar-thumb-hover: #4a6078;
+  --scrollbar-thumb-active: #49c9aa;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb {
+  min-width: 24px;
+  min-height: 24px;
+  border: 2px solid var(--scrollbar-track);
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-active);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-corner {
+  background: var(--scrollbar-track);
 }
 
 body {
@@ -2167,6 +2203,24 @@ body {
 .move-transfer-modal {
   display: grid;
   gap: 14px;
+}
+
+.move-conflict-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #344256;
+  border-radius: 6px;
+  background: #0d1420;
+}
+
+.move-conflict-actions p {
+  flex: 1 0 100%;
+  margin: 0;
+  color: #c3cedb;
+  font-size: 11px;
 }
 
 .download-details-modal {
@@ -3775,47 +3829,23 @@ select {
   background: transparent;
 }
 
-.download-location-setting {
+.transfer-row-actions {
   display: flex;
-  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid #263346;
-  border-radius: 4px;
-  background: #101824;
+  gap: 4px;
+  margin-top: 5px;
 }
 
-.download-location-setting > div {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
+.transfer-row-actions .quiet-button {
+  padding: 4px 7px;
 }
 
-.download-location-setting small {
-  color: #78889b;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: .08em;
-}
-
-.download-location-setting strong {
-  overflow: hidden;
-  color: #dce5ef;
-  font-size: 11px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.download-location-setting span {
-  color: #8898aa;
-  font-size: 9px;
-}
-
-.download-location-setting .quiet-button {
-  flex: none;
+.auto-retry-indicator {
+  display: block;
+  flex-basis: 100%;
+  color: #88c99d;
+  font-size: 10px;
 }
 
 .transfer-queue-heading {
@@ -3830,30 +3860,6 @@ select {
   border: 1px solid #263346;
   border-radius: 4px;
   background: #0d141e;
-}
-
-.transfer-selection-bar {
-  display: flex;
-  min-height: 28px;
-  align-items: center;
-  gap: 6px;
-  color: #aab8c9;
-  font-size: 10px;
-}
-
-.transfer-selection-bar span {
-  flex: 1;
-}
-
-.transfer-selection-hint {
-  color: #78889b;
-  white-space: nowrap;
-}
-
-.transfer-selection-bar .quiet-button {
-  min-height: 23px;
-  padding: 2px 7px;
-  font-size: 9px;
 }
 
 .transfer-table-wrap:focus-visible {
@@ -3986,7 +3992,7 @@ select {
 .torrent-table td:nth-child(9) { width: 14%; }
 
 .transfer-table tbody tr {
-  cursor: default;
+  cursor: pointer;
 }
 
 .transfer-table tbody tr:hover {
@@ -3994,13 +4000,17 @@ select {
 }
 
 .transfer-table tbody tr.selected {
-  background: #172b35;
-  box-shadow: inset 2px 0 #46c9a8;
+  background: #192630;
+  box-shadow: inset 1px 0 #347d72;
+}
+
+.transfer-table tbody tr.selected:hover {
+  background: #1d2b35;
 }
 
 .transfer-table td .transfer-name {
-  width: min(300px, calc(100% - 24px));
-  max-width: calc(100% - 24px);
+  width: min(300px, 100%);
+  max-width: 100%;
   overflow: hidden;
   padding: 0;
   border: 0;

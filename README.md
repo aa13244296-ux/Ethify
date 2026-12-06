@@ -14,12 +14,19 @@ Splixo is the visible product name. The existing GitHub repository URL and legac
 
 ![Splixo Windows dashboard](docs/screenshots/ethifi-dashboard.png)
 
-To build the packaged app from source:
+To build the packaged app from source, install the frontend dependencies once:
 
 ```powershell
+Push-Location ui_source
+npm ci
+Pop-Location
 .\scripts\build-windows.ps1
-.\dist\Ethify-1.2.0-windows-x64\Ethify.exe
+.\dist\Splixo-1.3.0-windows-x64\Splixo.exe
 ```
+
+The script produces a portable folder, a ZIP archive, an unsigned setup installer,
+and SHA-256 files for both release packages. Windows may show an "Unknown publisher"
+warning until the installer is signed with a trusted code-signing certificate.
 
 The setup installer automatically adds inbound and outbound Windows Defender Firewall rules for Splixo and removes them on uninstall. Portable ZIP users can add the same rules in **Options → Network / Diagnostics → Allow in Windows Firewall** and approve the UAC prompt.
 
@@ -71,7 +78,7 @@ The app-usage panel under the download speed chart reports current IPv4 TCP data
 Splixo probes each selected adapter before starting. The server must support HTTP byte ranges and be reachable over both connections; otherwise Splixo reports the problem instead of silently downloading over just one link. The dashboard reports actual bytes and rates per adapter.
 If an adapter fails during a ranged download, Splixo retries the affected chunk over another selected adapter instead of aborting the whole download.
 
-Downloads can be paused and resumed from the **Downloads** tab, including after Splixo closes or Windows restarts. Partial files remain in the output folder; private checkpoints are stored in Splixo's per-user resume folder (the legacy Ethifi app-data path) or a hidden `.ethifi-resume` folder for a custom output folder. Only completed byte ranges are kept; an interrupted range is downloaded again. Resume requires the server to still provide the same file and support byte ranges.
+Downloads can be paused and resumed from the **Downloads** tab, including after Splixo closes or Windows restarts. Temporary internet failures are retried automatically with increasing delays, and the retry continues when a usable adapter comes back online. If a link expires or the server changes the file, Splixo opens **Update URL**; it checks the replacement before reusing any saved progress. Partial files remain in the output folder; private checkpoints are stored in Splixo's per-user resume folder (the legacy Ethifi app-data path) or a hidden `.ethifi-resume` folder for a custom output folder. Only completed byte ranges are kept; an interrupted range is downloaded again. Resume requires the server to still provide the same file and support byte ranges.
 
 ## Catch browser downloads
 

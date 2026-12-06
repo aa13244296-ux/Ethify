@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTorrentManagerDiscardOptionallyDeletesDataFiles(t *testing.T) {
@@ -114,6 +116,40 @@ func TestTorrentManagerValidatesSourceAndNetworkCount(t *testing.T) {
 	}
 	if _, err := manager.Start(context.Background(), "magnet:?xt=urn:btih:example", []int{1, 2}); err == nil || !strings.Contains(err.Error(), "manager is closed") {
 		t.Fatalf("closed manager error = %v, want closed-manager error", err)
+	}
+}
+
+func TestTorrentManagerFindDuplicatesByNormalizedURLOrFilename(t *testing.T) {
+	now := time.Now()
+	infoHashes := torrentInfoHashesFromInfoBytes([]byte("d4:infod4:name4:testee"))
+	manager := &TorrentManager{tasks: map[string]*torrentTask{
+		"existing": {
+			id: "existing", name: "shared-release", source: "MAGNET:?tr=udp%3A%2F%2Ftracker.example&xt=urn%3Abtih%3Aabc",
+			outputDir: t.TempDir(), state: "paused", addedAt: now, infoHashes: infoHashes,
+		},
+	}}
+
+	matches := manager.FindDuplicates(
+		"magnet:?xt=urn%3Abtih%3Aabc&tr=udp%3A%2F%2Ftracker.example",
+		"another-name",
+		"",
+	)
+	if len(matches) != 1 || matches[0].ID != "existing" {
+		t.Fatalf("normalized URL matches = %+v, want existing torrent", matches)
+	}
+
+	matches = manager.FindDuplicates("magnet:?xt=urn:btih:different", "shared-release", "")
+	if len(matches) != 1 || matches[0].ID != "existing" {
+		t.Fatalf("same-name matches = %+v, want existing torrent", matches)
+	}
+
+	matches = manager.FindDuplicates("magnet:?xt="+url.QueryEscape("urn:btih:"+strings.TrimPrefix(infoHashes[0], "btih:")), "different-name", "")
+	if len(matches) != 1 || matches[0].ID != "existing" || matches[0].MatchReason != transferMatchTorrentHash {
+		t.Fatalf("info-hash matches = %+v, want existing torrent matched by info hash", matches)
+	}
+	matches = manager.FindDuplicates("magnet:?xt=urn:btih:1111111111111111111111111111111111111111", "shared-release", "")
+	if len(matches) != 0 {
+		t.Fatalf("different info hash with generic same filename matched existing torrent: %+v", matches)
 	}
 }
 

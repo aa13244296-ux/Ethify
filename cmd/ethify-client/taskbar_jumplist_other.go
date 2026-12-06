@@ -11,5 +11,5 @@ func setPinnedTaskbarShortcutAppID() error {
 }
 
 func startTaskbarJumpList(interface{}) {}
-
-func refreshTaskbarJumpList(bool) {}
+func refreshTaskbarJumpList(bool)      {}
+func setDesktopWindowIcon() error      { return nil }

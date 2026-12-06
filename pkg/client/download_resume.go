@@ -12,20 +12,25 @@ import (
 )
 
 type downloadResumeRecord struct {
-	Version      int               `json:"version"`
-	ID           string            `json:"id"`
-	URL          string            `json:"url"`
-	Name         string            `json:"name"`
-	TargetPath   string            `json:"targetPath,omitempty"`
-	Size         int64             `json:"size"`
-	AddedAt      time.Time         `json:"addedAt,omitempty"`
-	ChunkSize    int64             `json:"chunkSize"`
-	ETag         string            `json:"etag,omitempty"`
-	LastModified string            `json:"lastModified,omitempty"`
-	SHA256       string            `json:"sha256,omitempty"`
-	Completed    []bool            `json:"completed"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	Streaming    bool              `json:"streaming,omitempty"`
+	Version                int               `json:"version"`
+	ID                     string            `json:"id"`
+	URL                    string            `json:"url"`
+	Name                   string            `json:"name"`
+	TargetPath             string            `json:"targetPath,omitempty"`
+	Size                   int64             `json:"size"`
+	AddedAt                time.Time         `json:"addedAt,omitempty"`
+	ChunkSize              int64             `json:"chunkSize"`
+	ETag                   string            `json:"etag,omitempty"`
+	LastModified           string            `json:"lastModified,omitempty"`
+	SHA256                 string            `json:"sha256,omitempty"`
+	Completed              []bool            `json:"completed"`
+	Headers                map[string]string `json:"headers,omitempty"`
+	Streaming              bool              `json:"streaming,omitempty"`
+	AutoRetry              bool              `json:"autoRetry,omitempty"`
+	AddressRefreshRequired bool              `json:"addressRefreshRequired,omitempty"`
+	RetryCount             int               `json:"retryCount,omitempty"`
+	ReplaceID              string            `json:"replaceId,omitempty"`
+	ReplaceTo              string            `json:"replaceTo,omitempty"`
 }
 
 func (m *DownloadManager) restore() error {
@@ -74,10 +79,28 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 	if finalPath == "" {
 		finalPath = filepath.Join(m.outputDir, name)
 	}
-	if !filepath.IsAbs(finalPath) || filepath.Base(filepath.Clean(finalPath)) != name {
+	if !filepath.IsAbs(finalPath) {
 		return errors.New("resume record has an invalid destination path")
 	}
 	finalPath = filepath.Clean(finalPath)
+	if record.ReplaceID != "" && !validDownloadID(record.ReplaceID) {
+		return errors.New("resume record has an invalid replacement ID")
+	}
+	if record.ReplaceTo != "" {
+		if !filepath.IsAbs(record.ReplaceTo) ||
+			filepath.Base(filepath.Clean(record.ReplaceTo)) != name ||
+			filepath.Clean(record.ReplaceTo) == finalPath ||
+			filepath.Clean(filepath.Dir(record.ReplaceTo)) != filepath.Clean(filepath.Dir(finalPath)) ||
+			filepath.Base(finalPath) != ".splixo-"+record.ID+".replacement" ||
+			record.ReplaceID == "" {
+			return errors.New("resume record has an invalid replacement path")
+		}
+	} else if filepath.Base(finalPath) != name || record.ReplaceID != "" {
+		return errors.New("resume record has an invalid destination path")
+	}
+	if record.RetryCount < 0 {
+		return errors.New("resume record has an invalid retry count")
+	}
 	partPath := finalPath + "." + record.ID + ".part"
 	part, err := os.OpenFile(partPath, os.O_RDWR, 0600)
 	if err != nil {
@@ -106,25 +129,39 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 
 	taskCtx, cancel := context.WithCancel(context.Background())
 	task := &downloadTask{
-		id:         record.ID,
-		name:       name,
-		addedAt:    addedAt,
-		state:      "paused",
-		size:       record.Size,
-		file:       part,
-		partPath:   partPath,
-		final:      finalPath,
-		target:     target.String(),
-		etag:       record.ETag,
-		modified:   record.LastModified,
-		sha256:     record.SHA256,
-		resumePath: path,
-		ctx:        taskCtx,
-		cancel:     cancel,
-		streaming:  record.Streaming,
-		chunkSize:  record.ChunkSize,
-		completed:  append([]bool(nil), record.Completed...),
-		lastSample: time.Now(),
+		id:                     record.ID,
+		name:                   name,
+		addedAt:                addedAt,
+		state:                  "paused",
+		size:                   record.Size,
+		file:                   part,
+		partPath:               partPath,
+		final:                  finalPath,
+		target:                 target.String(),
+		etag:                   record.ETag,
+		modified:               record.LastModified,
+		sha256:                 record.SHA256,
+		resumePath:             path,
+		ctx:                    taskCtx,
+		cancel:                 cancel,
+		streaming:              record.Streaming,
+		replaceID:              record.ReplaceID,
+		replaceTo:              record.ReplaceTo,
+		autoRetry:              record.AutoRetry,
+		addressRefreshRequired: record.AddressRefreshRequired,
+		retryCount:             record.RetryCount,
+		chunkSize:              record.ChunkSize,
+		completed:              append([]bool(nil), record.Completed...),
+		rangeProgress:          make(map[int64]int64),
+		lastSample:             time.Now(),
+	}
+	if task.autoRetry || task.addressRefreshRequired {
+		task.state = "failed"
+		if task.autoRetry {
+			task.retryAfter = time.Now().Add(time.Second)
+		} else {
+			task.err = "The server rejected this address or its file changed. Enter a fresh URL to verify and resume."
+		}
 	}
 	if len(record.Headers) > 0 {
 		task.headers = make(http.Header)
@@ -138,16 +175,29 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 			task.downloaded.Add(bytes)
 		}
 	}
-	m.mu.Lock()
-	if _, exists := m.reserved[finalPath]; exists {
-		m.mu.Unlock()
+	err = withUniqueTransferCreate(
+		m.creationLocks(),
+		task.target,
+		task.name,
+		task.id,
+		true,
+		m.FindDuplicates,
+		func() error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if _, exists := m.reserved[finalPath]; exists {
+				return errors.New("another saved download uses this destination")
+			}
+			m.reserved[finalPath] = struct{}{}
+			m.tasks[record.ID] = task
+			return nil
+		},
+	)
+	if err != nil {
 		_ = part.Close()
 		cancel()
-		return errors.New("another saved download uses this destination")
+		return err
 	}
-	m.reserved[finalPath] = struct{}{}
-	m.tasks[record.ID] = task
-	m.mu.Unlock()
 	return nil
 }
 
@@ -187,20 +237,25 @@ func (task *downloadTask) persistResumeState() error {
 		}
 	}
 	record := downloadResumeRecord{
-		Version:      1,
-		ID:           task.id,
-		URL:          task.target,
-		Name:         task.name,
-		TargetPath:   task.final,
-		Size:         task.size,
-		AddedAt:      task.addedAt,
-		ChunkSize:    task.chunkSize,
-		ETag:         task.etag,
-		LastModified: task.modified,
-		SHA256:       task.sha256,
-		Completed:    append([]bool(nil), task.completed...),
-		Headers:      headers,
-		Streaming:    task.streaming,
+		Version:                1,
+		ID:                     task.id,
+		URL:                    task.target,
+		Name:                   task.name,
+		TargetPath:             task.final,
+		Size:                   task.size,
+		AddedAt:                task.addedAt,
+		ChunkSize:              task.chunkSize,
+		ETag:                   task.etag,
+		LastModified:           task.modified,
+		SHA256:                 task.sha256,
+		Completed:              append([]bool(nil), task.completed...),
+		Headers:                headers,
+		Streaming:              task.streaming,
+		AutoRetry:              task.autoRetry,
+		AddressRefreshRequired: task.addressRefreshRequired,
+		RetryCount:             task.retryCount,
+		ReplaceID:              task.replaceID,
+		ReplaceTo:              task.replaceTo,
 	}
 	task.mu.Unlock()
 	if err := writeResumeState(task.resumePath, record); err != nil {
@@ -229,20 +284,25 @@ func (task *downloadTask) completeChunk(index int64) error {
 		}
 	}
 	record := downloadResumeRecord{
-		Version:      1,
-		ID:           task.id,
-		URL:          task.target,
-		Name:         task.name,
-		TargetPath:   task.final,
-		Size:         task.size,
-		AddedAt:      task.addedAt,
-		ChunkSize:    task.chunkSize,
-		ETag:         task.etag,
-		LastModified: task.modified,
-		SHA256:       task.sha256,
-		Completed:    append([]bool(nil), task.completed...),
-		Headers:      headers,
-		Streaming:    task.streaming,
+		Version:                1,
+		ID:                     task.id,
+		URL:                    task.target,
+		Name:                   task.name,
+		TargetPath:             task.final,
+		Size:                   task.size,
+		AddedAt:                task.addedAt,
+		ChunkSize:              task.chunkSize,
+		ETag:                   task.etag,
+		LastModified:           task.modified,
+		SHA256:                 task.sha256,
+		Completed:              append([]bool(nil), task.completed...),
+		Headers:                headers,
+		Streaming:              task.streaming,
+		AutoRetry:              task.autoRetry,
+		AddressRefreshRequired: task.addressRefreshRequired,
+		RetryCount:             task.retryCount,
+		ReplaceID:              task.replaceID,
+		ReplaceTo:              task.replaceTo,
 	}
 	task.mu.Unlock()
 	if err := writeResumeState(task.resumePath, record); err != nil {

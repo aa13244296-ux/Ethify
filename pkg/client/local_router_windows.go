@@ -40,6 +40,7 @@ const (
 	localRouterTCPKeepAlive           = 30 * time.Second
 	localRouterTCPIdleTimeout         = 30 * time.Second
 	localRouterAdapterMonitorInterval = 500 * time.Millisecond
+	localRouterFlowErrorThreshold     = 3
 )
 
 type windowsLocalRouter struct {
@@ -369,8 +370,8 @@ type adapterDispatcher struct {
 	byteSamples     map[int]adapterByteSample
 	rateLimiters    map[int]*adapterRateLimiter
 	failedAt        map[int]time.Time
-	lastTCPError    string
-	lastUDPError    string
+	tcpFailureCount int
+	udpFailureCount int
 	activeEgress    atomic.Uint64
 	tcpDialAttempts atomic.Uint64
 	udpDialAttempts atomic.Uint64
@@ -651,9 +652,9 @@ func (d *adapterDispatcher) releaseDial() { <-d.dialSlots }
 func (d *adapterDispatcher) reportTCPError(err error) {
 	d.mu.Lock()
 	if err == nil {
-		d.lastTCPError = ""
+		d.tcpFailureCount = 0
 	} else {
-		d.lastTCPError = err.Error()
+		d.tcpFailureCount++
 	}
 	d.mu.Unlock()
 }
@@ -661,9 +662,9 @@ func (d *adapterDispatcher) reportTCPError(err error) {
 func (d *adapterDispatcher) reportUDPError(err error) {
 	d.mu.Lock()
 	if err == nil {
-		d.lastUDPError = ""
+		d.udpFailureCount = 0
 	} else {
-		d.lastUDPError = err.Error()
+		d.udpFailureCount++
 	}
 	d.mu.Unlock()
 }
@@ -672,11 +673,11 @@ func (d *adapterDispatcher) flowError() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var messages []string
-	if d.lastTCPError != "" {
-		messages = append(messages, "TCP: "+d.lastTCPError)
+	if d.tcpFailureCount >= localRouterFlowErrorThreshold {
+		messages = append(messages, "Several new TCP connections have failed across the active adapters.")
 	}
-	if d.lastUDPError != "" {
-		messages = append(messages, "UDP: "+d.lastUDPError)
+	if d.udpFailureCount >= localRouterFlowErrorThreshold {
+		messages = append(messages, "Several new UDP connections have failed across the active adapters.")
 	}
 	return strings.Join(messages, "; ")
 }

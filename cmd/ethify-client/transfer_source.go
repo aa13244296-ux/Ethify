@@ -72,7 +72,7 @@ func forwardTorrentSource(httpAddress, source string) error {
 	}()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("Splixo rejected the torrent (HTTP %d): %s", response.StatusCode, strings.TrimSpace(string(message)))
+		return fmt.Errorf("torrent request was rejected by Splixo (HTTP %d): %s", response.StatusCode, strings.TrimSpace(string(message)))
 	}
 	return nil
 }

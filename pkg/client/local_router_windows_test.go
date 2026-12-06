@@ -590,21 +590,63 @@ func TestLocalUDPPipeStopsOnContextCancellation(t *testing.T) {
 }
 
 func TestAdapterDispatcherReportsDialFailures(t *testing.T) {
-	dispatcher := &adapterDispatcher{dialSlots: make(chan struct{}, 1)}
-	_, err := dispatcher.DialContext(context.Background(), &M.Metadata{
-		DstIP:   netip.MustParseAddr("203.0.113.1"),
-		DstPort: 443,
-	})
-	if err == nil {
-		t.Fatal("expected dialing without networks to fail")
+	dispatcher := &adapterDispatcher{
+		dialSlots:   make(chan struct{}, 1),
+		lastRefresh: time.Now(),
 	}
-	if got := dispatcher.flowError(); !strings.Contains(got, err.Error()) {
-		t.Fatalf("reported flow error = %q, want it to contain %q", got, err)
+	metadata := &M.Metadata{DstIP: netip.MustParseAddr("203.0.113.1"), DstPort: 443}
+	var lastErr error
+	for attempt := 1; attempt <= localRouterFlowErrorThreshold; attempt++ {
+		_, lastErr = dispatcher.DialContext(context.Background(), metadata)
+		if lastErr == nil {
+			t.Fatal("expected dialing without networks to fail")
+		}
+		reported := dispatcher.flowError()
+		if attempt < localRouterFlowErrorThreshold && reported != "" {
+			t.Fatalf("flow error after %d isolated failures = %q, want no router-wide warning", attempt, reported)
+		}
 	}
-	if got := dispatcher.tcpDialAttempts.Load(); got != 1 {
-		t.Fatalf("TCP dial attempts = %d, want 1", got)
+	if got := dispatcher.flowError(); !strings.Contains(got, "Several new TCP connections") {
+		t.Fatalf("reported flow error = %q, want a concise repeated-failure warning", got)
+	}
+	if strings.Contains(dispatcher.flowError(), lastErr.Error()) {
+		t.Fatalf("router status exposed raw connection error: %q", dispatcher.flowError())
+	}
+	if got := dispatcher.tcpDialAttempts.Load(); got != uint64(localRouterFlowErrorThreshold) {
+		t.Fatalf("TCP dial attempts = %d, want %d", got, localRouterFlowErrorThreshold)
 	}
 	if got := dispatcher.tcpConnected.Load(); got != 0 {
 		t.Fatalf("successful TCP dials = %d, want 0", got)
+	}
+	dispatcher.reportTCPError(nil)
+	if got := dispatcher.flowError(); got != "" {
+		t.Fatalf("successful dial did not clear the router-wide warning: %q", got)
+	}
+}
+
+func TestAdapterDispatcherReportsUDPFailuresAfterThreshold(t *testing.T) {
+	dispatcher := &adapterDispatcher{
+		dialSlots:   make(chan struct{}, 1),
+		lastRefresh: time.Now(),
+	}
+	metadata := &M.Metadata{DstIP: netip.MustParseAddr("203.0.113.1"), DstPort: 53}
+	for attempt := 1; attempt <= localRouterFlowErrorThreshold; attempt++ {
+		if _, err := dispatcher.DialUDP(metadata); err == nil {
+			t.Fatal("expected dialing without networks to fail")
+		}
+		reported := dispatcher.flowError()
+		if attempt < localRouterFlowErrorThreshold && reported != "" {
+			t.Fatalf("flow error after %d isolated failures = %q, want no router-wide warning", attempt, reported)
+		}
+	}
+	if got := dispatcher.flowError(); !strings.Contains(got, "Several new UDP connections") {
+		t.Fatalf("reported flow error = %q, want a concise repeated-failure warning", got)
+	}
+	if got := dispatcher.udpDialAttempts.Load(); got != uint64(localRouterFlowErrorThreshold) {
+		t.Fatalf("UDP dial attempts = %d, want %d", got, localRouterFlowErrorThreshold)
+	}
+	dispatcher.reportUDPError(nil)
+	if got := dispatcher.flowError(); got != "" {
+		t.Fatalf("successful UDP dial did not clear the router-wide warning: %q", got)
 	}
 }

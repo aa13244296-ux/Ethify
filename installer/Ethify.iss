@@ -1,6 +1,6 @@
 #define AppName "Splixo"
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\win-stage"
@@ -18,8 +18,8 @@ DefaultGroupName=Splixo
 UninstallDisplayIcon={app}\Splixo.exe
 OutputDir=..\dist\installers
 OutputBaseFilename=Splixo-{#AppVersion}-windows-x64-setup
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 Compression=lzma2
 SolidCompression=yes

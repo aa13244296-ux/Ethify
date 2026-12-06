@@ -20,13 +20,17 @@ func (u *UIServer) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			Source           string            `json:"source"`
 			InterfaceIndices []int             `json:"interfaceIndices"`
 			Headers          map[string]string `json:"headers,omitempty"`
+			AllowDuplicate   bool              `json:"allowDuplicate,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid torrent request: "+err.Error())
 			return
 		}
-		snapshot, err := u.torrents.StartWithHeaders(r.Context(), request.Source, request.InterfaceIndices, request.Headers)
+		snapshot, err := u.torrents.StartWithHeadersAllowDuplicate(r.Context(), request.Source, request.InterfaceIndices, request.Headers, request.AllowDuplicate)
 		if err != nil {
+			if writeDuplicateTransferConflict(w, err) {
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}

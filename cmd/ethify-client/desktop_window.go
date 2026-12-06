@@ -129,7 +129,11 @@ func (b *DesktopBridge) localRouterActive() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			log.Printf("close Master Router status response: %v", err)
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("read Master Router status: %s", response.Status)
 	}
@@ -149,11 +153,16 @@ func (b *DesktopBridge) setLocalRouterActive(enabled bool) (bool, error) {
 		return false, err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Splixo-Request", "1")
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
 		return false, err
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			log.Printf("close Master Router update response: %v", err)
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("change Master Router state: %s", response.Status)
 	}
@@ -253,6 +262,11 @@ func openDesktopWindow(dashboardURL string, skipSingleInstance bool, initialTask
 		AssetServer:        &assetserver.Options{Handler: proxy},
 		Bind:               []interface{}{bridge},
 		SingleInstanceLock: singleInstanceLock,
+		OnDomReady: func(context.Context) {
+			if err := setDesktopWindowIcon(); err != nil {
+				log.Printf("[Desktop] Could not set native window icon: %v", err)
+			}
+		},
 		OnStartup: func(ctx context.Context) {
 			bridge.ctx = ctx
 			close(bridge.ctxReady)

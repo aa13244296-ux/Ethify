@@ -1,14 +1,23 @@
+param(
+    [string]$Version = "1.3.0"
+)
+
 $ErrorActionPreference = "Stop"
 
+if ($Version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$') {
+    throw "Invalid release version: $Version"
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$Version = "1.2.0"
-$OutputDir = Join-Path $RepoRoot "dist\Splixo-$Version-windows-x64"
-$LegacyOutputDir = Join-Path $RepoRoot "dist\Ethify-$Version-windows-x64"
-$StageDir = Join-Path $RepoRoot "dist\win-stage"
-$PortableStageDir = Join-Path $RepoRoot "dist\portable-stage"
+$PackageName = "Splixo-$Version-windows-x64"
+$OutputDir = Join-Path $RepoRoot "dist\$PackageName"
+$Zip = Join-Path $RepoRoot "dist\$PackageName.zip"
 $InstallerOutputDir = Join-Path $RepoRoot "dist\installers"
-$OutputExe = Join-Path $OutputDir "Splixo.exe"
-$OutputNativeHostExe = Join-Path $OutputDir "EthifyNativeHost.exe"
+$Installer = Join-Path $InstallerOutputDir "$PackageName-setup.exe"
+$BuildTempDir = Join-Path $env:TEMP ("splixo-build-" + [guid]::NewGuid().ToString("N"))
+$StageDir = Join-Path $BuildTempDir $PackageName
+$InstallerTempDir = Join-Path $BuildTempDir "installers"
+$ZipTemp = Join-Path $BuildTempDir "$PackageName.zip"
 $ResourceOutput = Join-Path $RepoRoot "cmd\ethify-client\resource.syso"
 $Icon = Join-Path $RepoRoot "assets\icon.ico"
 $Manifest = Join-Path $RepoRoot "assets\Ethifi.manifest"
@@ -34,96 +43,101 @@ if (-not (Test-Path $Rsrc)) {
 if (-not $Iscc) {
     throw "Inno Setup 6 compiler not found. Install Inno Setup 6 to build the Windows installer."
 }
-if (-not (Test-Path $Icon)) {
-    throw "Application icon not found: $Icon"
-}
-foreach ($directory in @($LegacyOutputDir, $OutputDir)) {
-    if (-not (Test-Path $directory)) {
-        continue
-    }
-    $runningProcesses = Get-CimInstance Win32_Process | Where-Object {
-        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase)) -or
-        ($_.CommandLine -and $_.CommandLine.IndexOf($directory, [StringComparison]::OrdinalIgnoreCase) -ge 0)
-    }
-    if ($runningProcesses) {
-        throw "Close the app process before replacing its build folder: $directory"
-    }
-    if ($directory -eq $LegacyOutputDir) {
-        Remove-Item -LiteralPath $directory -Recurse -Force
+foreach ($required in @($Icon, $Manifest, $WintunDll)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Required release input not found: $required"
     }
 }
-& $Rsrc "-arch" "amd64" "-ico" $Icon "-manifest" $Manifest "-o" $ResourceOutput
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile Windows resources."
+foreach ($output in @($OutputDir, $Zip, $Installer, "$Zip.sha256", "$Installer.sha256")) {
+    if (Test-Path -LiteralPath $output) {
+        throw "Refusing to overwrite an existing release artifact: $output"
+    }
 }
 
-Push-Location $RepoRoot
+New-Item -ItemType Directory -Path $BuildTempDir -Force | Out-Null
 try {
-    Remove-Item -LiteralPath $OutputDir -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
-    $env:GOOS = "windows"
-    $env:GOARCH = "amd64"
-    $env:CGO_ENABLED = "0"
-    go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o $OutputExe ./cmd/ethify-client
+    & $Rsrc "-arch" "amd64" "-ico" $Icon "-manifest" $Manifest "-o" $ResourceOutput
     if ($LASTEXITCODE -ne 0) {
-        throw "Splixo build failed."
-    }
-    go build -tags production -trimpath "-ldflags=-s -w -X main.version=$Version" -o $OutputNativeHostExe ./cmd/ethify-client
-    if ($LASTEXITCODE -ne 0) {
-        throw "Splixo Native Messaging host build failed."
+        throw "Failed to compile Windows resources."
     }
 
-    Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $OutputDir "README.txt") -Force
-    Copy-Item (Join-Path $RepoRoot "LICENSE") $OutputDir -Force
-    Copy-Item $Icon $OutputDir -Force
-    Copy-Item $WintunDll (Join-Path $OutputDir "wintun.dll") -Force
-    Copy-Item (Join-Path $RepoRoot "configs") $OutputDir -Recurse -Force
-    $ExtensionOutput = Join-Path $OutputDir "browser-extension"
-    if (Test-Path $ExtensionOutput) {
-        Remove-Item $ExtensionOutput -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $ExtensionOutput -Force | Out-Null
-    Copy-Item (Join-Path $RepoRoot "browser-extension\*") $ExtensionOutput -Recurse -Force
-    if (Test-Path $PortableStageDir) {
-        Remove-Item $PortableStageDir -Recurse -Force
-    }
-    $PortableRoot = Join-Path $PortableStageDir "Splixo-$Version-windows-x64"
-    New-Item -ItemType Directory -Path $PortableRoot -Force | Out-Null
-    foreach ($name in @("Splixo.exe", "EthifyNativeHost.exe", "README.txt", "LICENSE", "icon.ico", "wintun.dll", "configs", "browser-extension")) {
-        Copy-Item (Join-Path $OutputDir $name) $PortableRoot -Recurse -Force
-    }
+    Push-Location $RepoRoot
+    $previousGoos = $env:GOOS
+    $previousGoarch = $env:GOARCH
+    $previousCgo = $env:CGO_ENABLED
+    try {
+        Push-Location (Join-Path $RepoRoot "ui_source")
+        try {
+            npm run typecheck
+            if ($LASTEXITCODE -ne 0) {
+                throw "Frontend type-check failed."
+            }
+            npm run build
+            if ($LASTEXITCODE -ne 0) {
+                throw "Frontend production build failed."
+            }
+        }
+        finally {
+            Pop-Location
+        }
 
-    $Zip = Join-Path $RepoRoot "dist\Splixo-$Version-windows-x64.zip"
-    if (Test-Path $Zip) {
-        Remove-Item $Zip -Force
-    }
-    Compress-Archive -Path $PortableRoot -DestinationPath $Zip -Force
-    $Hash = (Get-FileHash $Zip -Algorithm SHA256).Hash
-    Set-Content -Path "$Zip.sha256" -Value "$Hash  $(Split-Path -Leaf $Zip)" -Encoding ascii
+        New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $InstallerTempDir -Force | Out-Null
+        $env:GOOS = "windows"
+        $env:GOARCH = "amd64"
+        $env:CGO_ENABLED = "0"
+        go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o (Join-Path $StageDir "Splixo.exe") ./cmd/ethify-client
+        if ($LASTEXITCODE -ne 0) {
+            throw "Splixo build failed."
+        }
+        go build -tags production -trimpath "-ldflags=-s -w -X main.version=$Version" -o (Join-Path $StageDir "EthifyNativeHost.exe") ./cmd/ethify-client
+        if ($LASTEXITCODE -ne 0) {
+            throw "Splixo Native Messaging host build failed."
+        }
 
-    if (Test-Path $StageDir) {
-        Remove-Item $StageDir -Recurse -Force
+        Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $StageDir "README.txt")
+        Copy-Item (Join-Path $RepoRoot "LICENSE") $StageDir
+        Copy-Item $Icon $StageDir
+        Copy-Item $WintunDll (Join-Path $StageDir "wintun.dll")
+        Copy-Item (Join-Path $RepoRoot "configs") $StageDir -Recurse
+        Copy-Item (Join-Path $RepoRoot "browser-extension") $StageDir -Recurse
+
+        Compress-Archive -Path $StageDir -DestinationPath $ZipTemp
+        & $Iscc.Source "/DAppVersion=$Version" "/DStageDir=$StageDir" "/O$InstallerTempDir" (Join-Path $RepoRoot "installer\Ethify.iss")
+        if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup installer build failed."
+        }
+
+        $installerTemp = Join-Path $InstallerTempDir (Split-Path -Leaf $Installer)
+        if (-not (Test-Path -LiteralPath $installerTemp -PathType Leaf)) {
+            throw "Inno Setup did not create the expected installer: $installerTemp"
+        }
+        $zipHash = (Get-FileHash -LiteralPath $ZipTemp -Algorithm SHA256).Hash
+        $installerHash = (Get-FileHash -LiteralPath $installerTemp -Algorithm SHA256).Hash
+        Set-Content -LiteralPath "$ZipTemp.sha256" -Value "$zipHash  $(Split-Path -Leaf $Zip)" -Encoding ascii
+        Set-Content -LiteralPath "$installerTemp.sha256" -Value "$installerHash  $(Split-Path -Leaf $Installer)" -Encoding ascii
+
+        New-Item -ItemType Directory -Path (Split-Path -Parent $OutputDir) -Force | Out-Null
+        New-Item -ItemType Directory -Path $InstallerOutputDir -Force | Out-Null
+        Move-Item -LiteralPath $StageDir -Destination $OutputDir
+        Move-Item -LiteralPath $ZipTemp -Destination $Zip
+        Move-Item -LiteralPath "$ZipTemp.sha256" -Destination "$Zip.sha256"
+        Move-Item -LiteralPath $installerTemp -Destination $Installer
+        Move-Item -LiteralPath "$installerTemp.sha256" -Destination "$Installer.sha256"
     }
-    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
-    Copy-Item (Join-Path $PortableRoot "*") $StageDir -Recurse -Force
-    New-Item -ItemType Directory -Path $InstallerOutputDir -Force | Out-Null
-    & $Iscc.Source "/DAppVersion=$Version" (Join-Path $RepoRoot "installer\Ethify.iss")
-    if ($LASTEXITCODE -ne 0) {
-        throw "Inno Setup installer build failed."
+    finally {
+        if ($null -eq $previousGoos) { Remove-Item Env:\GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $previousGoos }
+        if ($null -eq $previousGoarch) { Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $previousGoarch }
+        if ($null -eq $previousCgo) { Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $previousCgo }
+        Pop-Location
     }
-    $Installer = Join-Path $InstallerOutputDir "Splixo-$Version-windows-x64-setup.exe"
 }
 finally {
-    Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
-    Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
-    Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue
-    Pop-Location
+    Remove-Item -LiteralPath $BuildTempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "Built: $OutputExe"
-Write-Host "Package: $Zip"
+Write-Host "Built: $(Join-Path $OutputDir 'Splixo.exe')"
+Write-Host "Portable package: $Zip"
 Write-Host "Installer: $Installer"
-Write-Host "SHA256: $Hash"
-Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $PortableStageDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $OutputDir -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host "ZIP SHA256: $zipHash"
+Write-Host "Installer SHA256: $installerHash"

@@ -22,6 +22,8 @@ type DownloadNetwork = Network & {
 };
 
 type Download = {
+  kind?: "download" | "torrent";
+  matchReason?: string;
   id: string;
   name: string;
   addedAt: string;
@@ -34,6 +36,13 @@ type Download = {
   progress: number;
   error?: string;
   canResume: boolean;
+  autoRetry: boolean;
+  addressRefreshRequired?: boolean;
+  restartedFromStart?: boolean;
+  verificationStatus?: string;
+  verificationDone?: number;
+  verificationTotal?: number;
+  verificationProgress?: number;
   networks: DownloadNetwork[];
 };
 
@@ -42,13 +51,16 @@ type DownloadLocation = {
 };
 
 type DownloadDialog = {
+  kind?: "download" | "torrent";
   url: string;
   name: string;
   size: number;
-  supportsRange: boolean;
+  supportsRange?: boolean;
   defaultDirectory: string;
   category: string;
   outputDirectory: string;
+  headers?: Record<string, string>;
+  allowDuplicate?: boolean;
 };
 
 type DuplicateDownloadPrompt = {
@@ -56,7 +68,24 @@ type DuplicateDownloadPrompt = {
   matches: Download[];
 };
 
+type DuplicateTorrentPrompt = {
+  source: string;
+  matches: TorrentDownload[];
+};
+
+type BrowserDuplicateHandoff = {
+  kind?: "download" | "torrent";
+  url: string;
+  filename: string;
+  size: number;
+  headers?: Record<string, string>;
+  outputDirectory: string;
+  matches: Download[];
+};
+
 type TorrentDownload = {
+  kind?: "download" | "torrent";
+  matchReason?: string;
   id: string;
   name: string;
   addedAt: string;
@@ -253,11 +282,58 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set("X-Splixo-Request", "1");
   }
   const response = await fetch(path, { ...init, headers });
-  const result = await response.json().catch(() => ({} as { error?: string }));
+  const result = await response.json().catch(() => ({} as { error?: string; duplicates?: unknown[] }));
   if (!response.ok) {
-    throw new Error(result.error ?? `Request to ${path.split("?")[0]} failed (${response.status})`);
+    throw new ApiError(
+      result.error ?? `Request to ${path.split("?")[0]} failed (${response.status})`,
+      response.status,
+      result.duplicates,
+    );
   }
   return result as T;
+}
+
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly duplicates?: unknown[],
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function isDownloadTransfer(value: unknown): value is Download {
+  if (typeof value !== "object" || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.id === "string" &&
+    typeof item.source === "string" &&
+    typeof item.location === "string" &&
+    typeof item.canResume === "boolean";
+}
+
+function duplicateDownloadsFrom(error: unknown): Download[] | undefined {
+  if (!(error instanceof ApiError) || error.status !== 409 || !error.duplicates?.every(isDownloadTransfer)) {
+    return undefined;
+  }
+  return error.duplicates;
+}
+
+function isTorrentTransfer(value: unknown): value is TorrentDownload {
+  if (typeof value !== "object" || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.id === "string" &&
+    typeof item.source === "string" &&
+    typeof item.location === "string" &&
+    typeof item.canResume === "boolean";
+}
+
+function duplicateTorrentsFrom(error: unknown): TorrentDownload[] | undefined {
+  if (!(error instanceof ApiError) || error.status !== 409 || !error.duplicates?.every(isTorrentTransfer)) {
+    return undefined;
+  }
+  return error.duplicates;
 }
 
 function Icon({
@@ -378,6 +454,10 @@ function fileSize(bytes: number) {
   return `${bytes} B`;
 }
 
+function boundedPercent(value: number) {
+  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+}
+
 function estimatedTime(size: number, downloaded: number, bytesPerSecond: number) {
   if (size > 0 && downloaded >= size) return "Complete";
   if (bytesPerSecond <= 0 || size <= 0) return "—";
@@ -486,7 +566,7 @@ function App() {
   const [openMenu, setOpenMenu] = useState("");
   const [inspectorTab, setInspectorTab] = useState("General");
   const [inspectorHeight, setInspectorHeight] = useState(188);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: "downloads" | "torrents"; id: string }>();
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: "downloads" | "torrents"; id: string; ids: string[] }>();
   const [propertiesTarget, setPropertiesTarget] = useState<{ kind: "downloads" | "torrents"; id: string }>();
   const [removeTarget, setRemoveTarget] = useState<{ kind: TransferKind; ids: string[] }>();
   const [deleteTransferFiles, setDeleteTransferFiles] = useState(false);
@@ -541,20 +621,25 @@ function App() {
   const [url, setUrl] = useState("");
   const [downloadDialog, setDownloadDialog] = useState<DownloadDialog>();
   const [duplicateDownloadPrompt, setDuplicateDownloadPrompt] = useState<DuplicateDownloadPrompt>();
+  const [duplicateTorrentPrompt, setDuplicateTorrentPrompt] = useState<DuplicateTorrentPrompt>();
   const [downloadDialogError, setDownloadDialogError] = useState("");
   const [downloadConfirmBusy, setDownloadConfirmBusy] = useState(false);
   const [rememberDownloadDirectory, setRememberDownloadDirectory] = useState(false);
-  const [refreshAddressDialog, setRefreshAddressDialog] = useState<{ id: string; name: string; url: string }>();
+  const [refreshAddressDialog, setRefreshAddressDialog] = useState<{ id: string; name: string; url: string; headers?: Record<string, string>; autoDetected?: boolean }>();
   const [torrentSource, setTorrentSource] = useState("");
-  const [movingTransfer, setMovingTransfer] = useState<{ kind: "downloads" | "torrents"; id: string }>();
+  const [movingTransfer, setMovingTransfer] = useState<{ kind: "downloads" | "torrents"; ids: string[] }>();
   const [moveDestination, setMoveDestination] = useState("");
   const [moveError, setMoveError] = useState("");
+  const [moveConflictDetected, setMoveConflictDetected] = useState(false);
   const [moveBusy, setMoveBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const urlInputEdited = useRef(false);
   const clipboardPasteRequest = useRef(0);
   const networkRefreshInFlight = useRef(false);
   const networkRefreshMounted = useRef(false);
+  const browserDuplicatePollInFlight = useRef(false);
+  const browserDuplicatePollErrorReported = useRef(false);
+  const addressRefreshPrompted = useRef(new Set<string>());
   const completionNotificationsReady = useRef(false);
   const completedItems = useRef(new Set<string>());
   const proxySyncInFlight = useRef(false);
@@ -596,14 +681,14 @@ function App() {
   ).length;
   const totalTorrentDownloaded = torrentTasks.reduce((total, task) => total + task.downloaded, 0);
   const activeDownloadCount = downloadTasks.filter((task) =>
-    task.state === "downloading" || task.state === "cancelling" || task.state === "resuming",
+    task.state === "downloading" || task.state === "cancelling" || task.state === "resuming" || task.state === "verifying",
   ).length;
   const totalDownloadReceived = downloadTasks.reduce((total, task) => total + task.downloaded, 0);
   const selectedDownload = downloadTasks.find((task) => task.id === selectedDownloadId) ?? downloadTasks[0];
   const visibleDownloadTasks = useMemo(() => {
     const category = activeCategory.toLowerCase();
     return downloadTasks.filter((task) => {
-      if (category === "downloading") return ["downloading", "cancelling", "resuming"].includes(task.state);
+      if (category === "downloading") return ["downloading", "cancelling", "resuming", "verifying"].includes(task.state);
       if (category === "completed") return task.state === "completed";
       if (category === "queued") return ["queued", "paused"].includes(task.state);
       if (category in categoryExtensions) return isInFileCategory(task.name, category);
@@ -648,14 +733,6 @@ function App() {
   );
   const toolbarTransferKind: TransferKind = activeTab === "torrents" ? "torrents" : "downloads";
   const toolbarSelection = getSelectedTransfers(toolbarTransferKind);
-  const visibleDownloadSelectionCount = sortedDownloadTasks.reduce(
-    (count, task) => count + Number(selectedDownloadIds.has(task.id)),
-    0,
-  );
-  const visibleTorrentSelectionCount = sortedTorrentTasks.reduce(
-    (count, task) => count + Number(selectedTorrentIds.has(task.id)),
-    0,
-  );
   const canResumeSelection = toolbarSelection.some((task) => task.canResume);
   const canPauseSelection = toolbarSelection.some((task) =>
     toolbarTransferKind === "torrents"
@@ -699,20 +776,6 @@ function App() {
     }
     focusTransfer(kind, id);
     event.currentTarget.closest<HTMLElement>(".transfer-table-wrap")?.focus({ preventScroll: true });
-  }
-
-  function setTransferChecked(kind: TransferKind, id: string, checked: boolean) {
-    const setIds = kind === "downloads" ? setSelectedDownloadIds : setSelectedTorrentIds;
-    setIds((current) => {
-      const next = new Set(current);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-    if (checked) {
-      selectionAnchor.current = { kind, id };
-      focusTransfer(kind, id);
-    }
   }
 
   function selectVisibleTransfers(kind: TransferKind, checked: boolean) {
@@ -775,8 +838,7 @@ function App() {
 
   function handleTransferListKeyDown(kind: TransferKind, event: ReactKeyboardEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement | null;
-    const selectionCheckbox = target instanceof HTMLInputElement && target.classList.contains("transfer-row-checkbox");
-    if (target?.closest("thead") || (target?.closest("input, textarea, select, [contenteditable='true']") && !selectionCheckbox)) return;
+    if (target?.closest("thead, input, textarea, select, [contenteditable='true']")) return;
 
     const tasks = kind === "downloads" ? sortedDownloadTasks : sortedTorrentTasks;
     const ids = tasks.map((task) => task.id);
@@ -1031,6 +1093,119 @@ function App() {
   }, [refreshNetworks]);
 
   useEffect(() => {
+    let active = true;
+    const pollBrowserDuplicate = async () => {
+      if (
+        browserDuplicatePollInFlight.current ||
+        duplicateDownloadPrompt ||
+        addDialog ||
+        downloadDialog ||
+        refreshAddressDialog ||
+        movingTransfer ||
+        propertiesTarget ||
+        removeTarget
+      ) return;
+      browserDuplicatePollInFlight.current = true;
+      try {
+        const handoff = await api<BrowserDuplicateHandoff | null>("/api/browser-downloads/pending");
+        if (!active || !handoff) return;
+        const kind = handoff.kind === "torrent" ||
+          /^magnet:/i.test(handoff.url) ||
+          /\.torrent(?:$|[?#])/i.test(handoff.url) ||
+          /\.torrent$/i.test(handoff.filename)
+          ? "torrent"
+          : "download";
+        const defaultDirectory = handoff.outputDirectory || downloadLocation;
+        const category = downloadCategoryForName(handoff.filename);
+        let outputDirectory = categoryDownloadDirectory(defaultDirectory, category);
+        try {
+          outputDirectory = rememberedDownloadDirectory(category) || outputDirectory;
+        } catch {
+          setNotice("Folder preferences are unavailable in this session.");
+        }
+        setActiveTab(kind === "torrent" ? "torrents" : "downloads");
+        setDuplicateDownloadPrompt({
+          incoming: {
+            kind,
+            url: handoff.url,
+            name: handoff.filename,
+            size: handoff.size,
+            defaultDirectory,
+            category,
+            outputDirectory,
+            headers: handoff.headers,
+          },
+          matches: handoff.matches,
+        });
+      } catch (error) {
+        if (active && !browserDuplicatePollErrorReported.current) {
+          browserDuplicatePollErrorReported.current = true;
+          setNotice(error instanceof Error ? error.message : "Could not check for browser duplicate requests.");
+        }
+      } finally {
+        browserDuplicatePollInFlight.current = false;
+      }
+    };
+    void pollBrowserDuplicate();
+    const timer = window.setInterval(() => void pollBrowserDuplicate(), 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [
+    addDialog,
+    downloadDialog,
+    downloadLocation,
+    duplicateDownloadPrompt,
+    movingTransfer,
+    propertiesTarget,
+    refreshAddressDialog,
+    removeTarget,
+  ]);
+
+  useEffect(() => {
+    const refreshRequired = downloadTasks.filter((task) =>
+      task.state === "failed" && task.addressRefreshRequired,
+    );
+    const refreshRequiredIDs = new Set(refreshRequired.map((task) => task.id));
+    for (const id of addressRefreshPrompted.current) {
+      if (!refreshRequiredIDs.has(id)) addressRefreshPrompted.current.delete(id);
+    }
+
+    if (
+      refreshAddressDialog ||
+      addDialog ||
+      downloadDialog ||
+      duplicateDownloadPrompt ||
+      duplicateTorrentPrompt ||
+      movingTransfer ||
+      propertiesTarget ||
+      removeTarget
+    ) return;
+
+    const task = refreshRequired.find((item) => !addressRefreshPrompted.current.has(item.id));
+    if (!task) return;
+    addressRefreshPrompted.current.add(task.id);
+    setActiveTab("downloads");
+    setRefreshAddressDialog({
+      id: task.id,
+      name: task.name,
+      url: task.source,
+      autoDetected: true,
+    });
+  }, [
+    addDialog,
+    downloadDialog,
+    downloadTasks,
+    duplicateDownloadPrompt,
+    duplicateTorrentPrompt,
+    movingTransfer,
+    propertiesTarget,
+    refreshAddressDialog,
+    removeTarget,
+  ]);
+
+  useEffect(() => {
     if (!networksLoaded || !localProxy.running || proxyBusy) {
       if (!localProxy.running) proxySyncSignature.current = "";
       return;
@@ -1082,7 +1257,7 @@ function App() {
     setAddTransferBusy(true);
     setAddDialogError("");
     try {
-      const probe = await api<{ size: number; filename: string; supportsRange: boolean; outputDirectory: string; duplicates?: Download[] }>("/api/downloads/probe", {
+      const probe = await api<{ size: number; filename: string; supportsRange: boolean; outputDirectory: string }>("/api/downloads/probe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1109,11 +1284,6 @@ function App() {
         category,
         outputDirectory,
       };
-      if (probe.duplicates?.length) {
-        setDuplicateDownloadPrompt({ incoming, matches: probe.duplicates });
-        setAddDialog(undefined);
-        return;
-      }
       setDownloadDialog(incoming);
       setRememberDownloadDirectory(true);
       setDownloadDialogError(preferenceError);
@@ -1141,6 +1311,9 @@ function App() {
           downloadLater,
           filename: downloadDialog.name,
           outputDirectory: downloadDialog.outputDirectory,
+          size: downloadDialog.size,
+          headers: downloadDialog.headers,
+          allowDuplicate: downloadDialog.allowDuplicate,
         }),
       });
       let preferenceWarning = "";
@@ -1163,6 +1336,12 @@ function App() {
       if (preferenceWarning) setNotice((current) => `${current}${preferenceWarning}`);
       setUrl("");
     } catch (error) {
+      const matches = duplicateDownloadsFrom(error);
+      if (matches) {
+        setDuplicateDownloadPrompt({ incoming: downloadDialog, matches });
+        setDownloadDialog(undefined);
+        return;
+      }
       setDownloadDialogError(error instanceof Error ? error.message : "Could not start the download.");
     } finally {
       setDownloadConfirmBusy(false);
@@ -1173,10 +1352,16 @@ function App() {
     if (!duplicateDownloadPrompt) return;
     const incoming = duplicateDownloadPrompt.incoming;
     setDuplicateDownloadPrompt(undefined);
-    setActiveTab("downloads");
-    selectSingleTransfer("downloads", match.id);
+    const transferKind = match.kind === "torrent" ? "torrents" : "downloads";
+    setActiveTab(transferKind);
+    selectSingleTransfer(transferKind, match.id);
+    if (match.kind === "torrent") {
+      if (action === "resume") void resumeTorrent(match.id);
+      else setNotice(`Showing existing ${match.name} torrent.`);
+      return;
+    }
     if (action === "refresh") {
-      setRefreshAddressDialog({ id: match.id, name: match.name, url: incoming.url });
+      setRefreshAddressDialog({ id: match.id, name: match.name, url: incoming.url, headers: incoming.headers });
       return;
     }
     if (action === "resume") {
@@ -1187,12 +1372,98 @@ function App() {
     setNotice(`Showing existing ${match.name} transfer.`);
   }
 
-  function downloadAnotherCopy() {
+  async function downloadAnyway() {
     if (!duplicateDownloadPrompt) return;
-    setDownloadDialog(duplicateDownloadPrompt.incoming);
-    setDownloadDialogError("");
-    setRememberDownloadDirectory(true);
+    if (selectedNetworks.length === 0) {
+      setNotice(duplicateDownloadPrompt.incoming.kind === "torrent"
+        ? "Select at least one active adapter to add another torrent copy."
+        : "Select at least one active adapter to download another copy.");
+      return;
+    }
+
+    const incoming = duplicateDownloadPrompt.incoming;
+    setAddTransferBusy(true);
+    try {
+      if (incoming.kind === "torrent") {
+        const created = await api<TorrentDownload>("/api/torrents", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source: incoming.url,
+            interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
+            headers: incoming.headers,
+            allowDuplicate: true,
+          }),
+        });
+        setTorrentTasks((current) => [...current.filter((task) => task.id !== created.id), created]);
+        selectSingleTransfer("torrents", created.id);
+        setActiveTab("torrents");
+        setDuplicateDownloadPrompt(undefined);
+        setNotice(`Added another copy of ${created.name || incoming.name}.`);
+        return;
+      }
+      const created = await api<Download>("/api/downloads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: incoming.url,
+          interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
+          filename: incoming.name,
+          outputDirectory: incoming.outputDirectory,
+          size: incoming.size,
+          headers: incoming.headers,
+          allowDuplicate: true,
+        }),
+      });
+      setDownloadTasks((current) => [...current.filter((task) => task.id !== created.id), created]);
+      setDownload(created);
+      selectSingleTransfer("downloads", created.id);
+      setActiveTab("downloads");
+      setDuplicateDownloadPrompt(undefined);
+      setUrl("");
+      setNotice(`Downloading another copy of ${created.name}.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not start another copy.");
+    } finally {
+      setAddTransferBusy(false);
+    }
+  }
+
+  async function overwriteDuplicate(match: Download) {
+    if (!duplicateDownloadPrompt) return;
+    const incoming = duplicateDownloadPrompt.incoming;
+    setAddTransferBusy(true);
     setDuplicateDownloadPrompt(undefined);
+    try {
+      const replacement = await api<Download>("/api/downloads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: incoming.url,
+          interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
+          filename: match.name,
+          outputDirectory: parentFolder(match.location),
+          size: incoming.size,
+          headers: incoming.headers,
+          replaceId: match.id,
+        }),
+      });
+      setDownloadTasks((current) => [...current.filter((task) => task.id !== match.id), replacement]);
+      setDownload(replacement);
+      selectSingleTransfer("downloads", replacement.id);
+      setActiveTab("downloads");
+      setNotice(`Downloading a replacement for ${match.name}. The existing file is kept until the new one completes.`);
+    } catch (error) {
+      const matches = duplicateDownloadsFrom(error);
+      if (matches) {
+        setDuplicateDownloadPrompt({ incoming, matches });
+        setActiveTab("downloads");
+        return;
+      }
+      setNotice(error instanceof Error ? error.message : "Could not start replacing the existing file.");
+    } finally {
+      setAddTransferBusy(false);
+    }
   }
 
   function changeDownloadCategory(category: string) {
@@ -1273,18 +1544,44 @@ function App() {
           id: refreshAddressDialog.id,
           url: refreshAddressDialog.url,
           interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
+          headers: refreshAddressDialog.headers,
         }),
       });
       setDownloadTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
       setDownload(updated);
       setRefreshAddressDialog(undefined);
-      setNotice(`Refreshed the address and resumed ${updated.name}.`);
+      setNotice(updated.state === "verifying"
+        ? `Checking the updated address and verifying saved data for ${updated.name}. It will resume automatically when validation finishes.`
+        : updated.restartedFromStart
+        ? `Updated the address. The server changed its file validator, so ${updated.name} restarted from the beginning to prevent a mixed file.`
+        : `Refreshed the address and resumed ${updated.name}.`);
     } catch (error) {
+      const matches = duplicateDownloadsFrom(error);
+      if (matches) {
+        const current = downloadTasks.find((task) => task.id === refreshAddressDialog.id);
+        if (current) {
+          const outputDirectory = parentFolder(current.location);
+          setDuplicateDownloadPrompt({
+            incoming: {
+              url: refreshAddressDialog.url,
+              name: current.name,
+              size: current.size,
+              defaultDirectory: downloadLocation || outputDirectory,
+              category: downloadCategoryForName(current.name),
+              outputDirectory,
+              headers: refreshAddressDialog.headers,
+            },
+            matches,
+          });
+          setRefreshAddressDialog(undefined);
+          return;
+        }
+      }
       setNotice(error instanceof Error ? error.message : "Could not refresh the download address.");
     }
   }
 
-  async function addTorrentSource(source: string) {
+  async function addTorrentSource(source: string, allowDuplicate = false) {
     if (!source) {
       setAddDialogError("Choose a .torrent file or enter a magnet link or direct HTTP(S) .torrent URL.");
       return;
@@ -1302,6 +1599,7 @@ function App() {
         body: JSON.stringify({
           source,
           interfaceIndices: selectedNetworks.map((network) => network.interfaceIndex),
+          allowDuplicate,
         }),
       });
       selectSingleTransfer("torrents", created.id);
@@ -1311,10 +1609,39 @@ function App() {
         ? `Added ${created.name || "torrent"} across ${created.networks.join(" and ")}.`
         : `Added ${created.name || "torrent"} using ${created.networks[0]}.`);
     } catch (error) {
+      const matches = duplicateTorrentsFrom(error);
+      if (matches) {
+        setDuplicateTorrentPrompt({ source, matches });
+        return;
+      }
       setAddDialogError(error instanceof Error ? error.message : "Could not start the torrent download.");
     } finally {
       setAddTransferBusy(false);
     }
+  }
+
+  function showDuplicateTorrent(match: TorrentDownload) {
+    setDuplicateTorrentPrompt(undefined);
+    setAddDialog(undefined);
+    const transferKind = match.kind === "download" ? "downloads" : "torrents";
+    setActiveTab(transferKind);
+    selectSingleTransfer(transferKind, match.id);
+  }
+
+  function resumeDuplicateTorrent(match: TorrentDownload) {
+    setDuplicateTorrentPrompt(undefined);
+    const transferKind = match.kind === "download" ? "downloads" : "torrents";
+    setActiveTab(transferKind);
+    selectSingleTransfer(transferKind, match.id);
+    if (match.kind === "download") void resumeDownload(match.id);
+    else void resumeTorrent(match.id);
+  }
+
+  function addAnotherTorrentCopy() {
+    if (!duplicateTorrentPrompt) return;
+    const source = duplicateTorrentPrompt.source;
+    setDuplicateTorrentPrompt(undefined);
+    void addTorrentSource(source, true);
   }
 
   async function queueTorrent(event: FormEvent<HTMLFormElement>) {
@@ -1502,10 +1829,11 @@ function App() {
     }
   }
 
-  function beginMove(kind: "downloads" | "torrents", id: string, location: string) {
+  function beginMove(kind: "downloads" | "torrents", ids: string[], location: string) {
     setMoveError("");
-    setMovingTransfer({ kind, id });
-    setMoveDestination(parentFolder(location));
+    setMoveConflictDetected(false);
+    setMovingTransfer({ kind, ids });
+    setMoveDestination(ids.length === 1 ? parentFolder(location) : "");
   }
 
   async function browseMoveDestination() {
@@ -1525,33 +1853,35 @@ function App() {
     }
   }
 
-  async function moveTransfer() {
-    if (!movingTransfer || moveBusy) return;
-    const target = movingTransfer;
-    const activeTask = target.kind === "downloads"
-      ? downloadTasks.find((task) => task.id === target.id)
-      : torrentTasks.find((task) => task.id === target.id);
-    const wasActive = target.kind === "downloads"
-      ? activeTask?.state === "downloading"
-      : activeTask !== undefined && ["downloading", "metadata"].includes(activeTask.state);
+  async function moveOneTransfer(
+    kind: "downloads" | "torrents",
+    id: string,
+    destination: string,
+    conflictPolicy?: "number" | "replace",
+  ) {
+    const activeTask = kind === "downloads"
+      ? downloadTasks.find((task) => task.id === id)
+      : torrentTasks.find((task) => task.id === id);
+    if (!activeTask) throw new Error("A selected transfer is no longer available.");
+    const wasActive = kind === "downloads"
+      ? activeTask.state === "downloading"
+      : ["downloading", "metadata"].includes(activeTask.state);
     const resumeAfterMove = wasActive &&
-      (target.kind === "torrents" || Boolean(activeTask?.canResume));
+      (kind === "torrents" || Boolean(activeTask.canResume));
     let pausedForMove = false;
-    setMoveBusy(true);
-    setMoveError("");
     try {
-      if (target.kind === "downloads") {
+      if (kind === "downloads") {
         if (wasActive) {
           await api<{ success: boolean }>("/api/downloads/cancel", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: target.id }),
+            body: JSON.stringify({ id }),
           });
           let settled = false;
           for (let attempt = 0; attempt < 50; attempt += 1) {
             const tasks = await api<Download[]>("/api/downloads");
             setDownloadTasks(tasks);
-            const current = tasks.find((task) => task.id === target.id);
+            const current = tasks.find((task) => task.id === id);
             if (!current) throw new Error("Download disappeared while it was being paused.");
             if (["paused", "failed", "completed"].includes(current.state)) {
               pausedForMove = current.state !== "completed";
@@ -1565,54 +1895,106 @@ function App() {
         const updated = await api<Download>("/api/downloads/action", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: target.id, action: "move", destination: moveDestination }),
+          body: JSON.stringify({ id, action: "move", destination, conflictPolicy }),
         });
         setDownloadTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
         setDownload((current) => current?.id === updated.id ? updated : current);
-        setMovingTransfer(undefined);
-        setNotice("Transfer location updated.");
-        if (resumeAfterMove && updated.state !== "completed") await resumeDownload(target.id);
-        else if (wasActive && updated.state !== "completed") {
-          setNotice("Transfer moved. This download cannot resume automatically.");
-        }
-      } else {
-        if (wasActive) {
-          await api<{ success: boolean }>("/api/torrents/cancel", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: target.id }),
-          });
-          let settled = false;
-          for (let attempt = 0; attempt < 50; attempt += 1) {
-            const tasks = await api<TorrentDownload[]>("/api/torrents");
-            setTorrentTasks(tasks);
-            const current = tasks.find((task) => task.id === target.id);
-            if (!current) throw new Error("Torrent disappeared while it was being paused.");
-            if (["paused", "failed", "completed", "cancelled"].includes(current.state)) {
-              pausedForMove = current.state !== "completed" && current.state !== "cancelled";
-              settled = true;
-              break;
-            }
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
+        if (resumeAfterMove && updated.state !== "completed") {
+          try {
+            await resumeDownload(id);
+          } catch (error) {
+            return `${activeTask.name || "Download"} moved but could not resume: ${error instanceof Error ? error.message : "resume failed."}`;
           }
-          if (!settled) throw new Error("Torrent did not pause in time. Wait for it to settle and try again.");
         }
-        const updated = await api<TorrentDownload>("/api/torrents/action", {
+        return wasActive && !resumeAfterMove
+          ? `${activeTask.name || "Download"} cannot resume automatically.`
+          : undefined;
+      }
+
+      if (wasActive) {
+        await api<{ success: boolean }>("/api/torrents/cancel", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: target.id, action: "move", destination: moveDestination }),
+          body: JSON.stringify({ id }),
         });
-        setTorrentTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
-        setMovingTransfer(undefined);
-        setNotice("Transfer location updated.");
-        if (resumeAfterMove && updated.state !== "completed" && updated.state !== "cancelled") await resumeTorrent(target.id);
+        let settled = false;
+        for (let attempt = 0; attempt < 50; attempt += 1) {
+          const tasks = await api<TorrentDownload[]>("/api/torrents");
+          setTorrentTasks(tasks);
+          const current = tasks.find((task) => task.id === id);
+          if (!current) throw new Error("Torrent disappeared while it was being paused.");
+          if (["paused", "failed", "completed", "cancelled"].includes(current.state)) {
+            pausedForMove = current.state !== "completed" && current.state !== "cancelled";
+            settled = true;
+            break;
+          }
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
+        }
+        if (!settled) throw new Error("Torrent did not pause in time. Wait for it to settle and try again.");
+      }
+      const updated = await api<TorrentDownload>("/api/torrents/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action: "move", destination }),
+      });
+      setTorrentTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
+      if (resumeAfterMove && updated.state !== "completed" && updated.state !== "cancelled") {
+        try {
+          await resumeTorrent(id);
+        } catch (error) {
+          return `${activeTask.name || "Torrent"} moved but could not resume: ${error instanceof Error ? error.message : "resume failed."}`;
+        }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not move transfer.";
-      setMoveError(message);
       if (pausedForMove && resumeAfterMove) {
-        if (target.kind === "downloads") await resumeDownload(target.id);
-        else await resumeTorrent(target.id);
+        if (kind === "downloads") await resumeDownload(id);
+        else await resumeTorrent(id);
+      }
+      throw error;
+    }
+  }
+
+  async function moveTransfer(conflictPolicy?: "number" | "replace") {
+    if (!movingTransfer || moveBusy) return;
+    const target = movingTransfer;
+    setMoveBusy(true);
+    setMoveError("");
+    const failures: Array<{ id: string; message: string }> = [];
+    const warnings: string[] = [];
+    try {
+      for (const id of target.ids) {
+        const task = target.kind === "downloads"
+          ? downloadTasks.find((item) => item.id === id)
+          : torrentTasks.find((item) => item.id === id);
+        try {
+          const warning = await moveOneTransfer(target.kind, id, moveDestination, conflictPolicy);
+          if (warning) warnings.push(warning);
+        } catch (error) {
+          const name = task?.name || id;
+          if (
+            target.kind === "downloads" &&
+            error instanceof Error &&
+            /destination file already exists|destination is being used by another transfer/i.test(error.message)
+          ) {
+            setMoveConflictDetected(true);
+          }
+          failures.push({
+            id,
+            message: `${name}: ${error instanceof Error ? error.message : "Could not move transfer."}`,
+          });
+        }
+      }
+      const movedCount = target.ids.length - failures.length;
+      if (failures.length) {
+        const failedIds = new Set(failures.map((failure) => failure.id));
+        setMovingTransfer({ ...target, ids: target.ids.filter((id) => failedIds.has(id)) });
+        setMoveError(`${movedCount} of ${target.ids.length} moved. ${failures.map((failure) => failure.message).join(" ")}`);
+      } else {
+        setMovingTransfer(undefined);
+        setMoveConflictDetected(false);
+        setNotice(warnings.length
+          ? `Moved ${movedCount} ${movedCount === 1 ? "transfer" : "transfers"}. ${warnings.join(" ")}`
+          : `Moved ${movedCount} ${movedCount === 1 ? "transfer" : "transfers"} to the selected folder.`);
       }
     } finally {
       setMoveBusy(false);
@@ -1933,6 +2315,12 @@ function App() {
       case "remove-selected":
         requestRemoveTransfers(toolbarTransferKind, toolbarSelection.map((task) => task.id));
         break;
+      case "select-all-visible":
+        if (activeTab === "downloads" || activeTab === "torrents") selectVisibleTransfers(activeTab, true);
+        break;
+      case "clear-selection":
+        if (activeTab === "downloads" || activeTab === "torrents") selectVisibleTransfers(activeTab, false);
+        break;
       case "system":
         setActiveTab("system");
         break;
@@ -1956,6 +2344,9 @@ function App() {
           }
         }, 0);
         break;
+      case "download-location":
+        await changeDefaultDownloadLocation();
+        break;
       case "downloads":
         setActiveTab("downloads");
         break;
@@ -1976,7 +2367,13 @@ function App() {
   function showTransferContextMenu(event: MouseEvent, kind: "downloads" | "torrents", id: string) {
     event.preventDefault();
     event.stopPropagation();
-    setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 220), y: Math.min(event.clientY, window.innerHeight - 360), kind, id });
+    const selectedIds = kind === "downloads" ? selectedDownloadIds : selectedTorrentIds;
+    const visibleTasks = kind === "downloads" ? sortedDownloadTasks : sortedTorrentTasks;
+    const ids = selectedIds.has(id)
+      ? visibleTasks.filter((task) => selectedIds.has(task.id)).map((task) => task.id)
+      : [id];
+    if (!selectedIds.has(id)) selectSingleTransfer(kind, id);
+    setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 220), y: Math.min(event.clientY, window.innerHeight - 360), kind, id, ids });
   }
 
   function toggleSort(field: TransferSortField) {
@@ -2044,12 +2441,16 @@ function App() {
 
   async function runContextAction(action: string) {
     if (!contextMenu) return;
-    const { kind, id } = contextMenu;
+    const { kind, id, ids } = contextMenu;
     const task = kind === "downloads"
       ? downloadTasks.find((item) => item.id === id)
       : torrentTasks.find((item) => item.id === id);
     setContextMenu(undefined);
     if (!task) return;
+    if (action === "move") {
+      beginMove(kind, ids, ids.length === 1 ? task.location : "");
+      return;
+    }
     selectSingleTransfer(kind, id);
     switch (action) {
       case "open":
@@ -2057,9 +2458,6 @@ function App() {
         break;
       case "folder":
         await openTransfer(kind, id, "open-folder");
-        break;
-      case "move":
-        if (kind === "downloads") beginMove(kind, id, task.location);
         break;
       case "resume":
         if (kind === "downloads") await resumeDownload(id);
@@ -2130,10 +2528,10 @@ function App() {
         <nav className="desktop-menubar" aria-label="Application menu">
           {[
             { label: "File", items: [["Add URL", "add-url"], ["Add Torrent", "add-torrent"], ["Quit", "quit"]] },
-            { label: "Tasks", items: [["Resume All", "resume-all"], ["Pause All", "pause-all"], ["Stop Selected", "stop-selected"], ["Remove Selected", "remove-selected"]] },
+            { label: "Tasks", items: [["Resume All", "resume-all"], ["Pause All", "pause-all"], ["Select All Visible", "select-all-visible"], ["Clear Selection", "clear-selection"], ["Stop Selected", "stop-selected"], ["Remove Selected", "remove-selected"]] },
             { label: "Torrents", items: [["Add Torrent", "add-torrent"], ["Resume All", "resume-all"], ["Pause All", "pause-all"]] },
             { label: "View", items: [["All Transfers", "downloads"], ["System-wide Router", "system"], ["Torrents", "torrents"]] },
-            { label: "Options", items: [["Network / Diagnostics", "network-diagnostics"], ["Browser Integration", "browser-integration"], ["Speed Limiter", "settings"], ["Settings", "settings"]] },
+            { label: "Options", items: [["Default download location", "download-location"], ["Network / Diagnostics", "network-diagnostics"], ["Browser Integration", "browser-integration"], ["Speed Limiter", "settings"]] },
             { label: "Help", items: [["About Splixo", "about"]] },
           ].map((menu) => (
             <div className="desktop-menu" key={menu.label}>
@@ -2283,7 +2681,7 @@ function App() {
             </div>
             <dl className="download-details-meta">
               <div><dt>Size</dt><dd>{downloadDialog.size > 0 ? fileSize(downloadDialog.size) : "Unknown"}</dd></div>
-              <div><dt>Resume</dt><dd>{downloadDialog.supportsRange ? "Supported" : "Single stream"}</dd></div>
+              <div><dt>Resume</dt><dd>{downloadDialog.supportsRange === undefined ? "Unknown" : downloadDialog.supportsRange ? "Supported" : "Single stream"}</dd></div>
               <div><dt>Networks</dt><dd>{selectedNetworks.map((network) => network.name).join(", ")}</dd></div>
             </dl>
             {downloadDialogError && <p className="download-details-error" role="alert">{downloadDialogError}</p>}
@@ -2315,26 +2713,34 @@ function App() {
               <button className="quiet-button" onClick={() => setDuplicateDownloadPrompt(undefined)} type="button">Close</button>
             </div>
             <p className="duplicate-download-explainer">
-              Splixo found a transfer with the same URL or matching filename and size. Choose an existing transfer or save another copy.
+              Splixo found a transfer with the same URL or filename. Choose an existing transfer or save another copy.
             </p>
             <div className="duplicate-download-list">
               {duplicateDownloadPrompt.matches.map((match) => {
                 const canResume = match.canResume && (match.state === "paused" || match.state === "failed");
-                const canRefresh = canResume && match.source !== duplicateDownloadPrompt.incoming.url;
+                const isTorrent = match.kind === "torrent";
+                const canRefresh = duplicateDownloadPrompt.incoming.kind !== "torrent" &&
+                  !isTorrent && canResume && match.source !== duplicateDownloadPrompt.incoming.url;
                 return (
                   <article className="duplicate-download-match" key={match.id}>
                     <div className="duplicate-download-match-info">
                       <strong>{match.name}</strong>
                       <span>{match.state} · {fileSize(match.downloaded)} of {fileSize(match.size)}</span>
+                      {match.matchReason === "signed_url_candidate" && <span>Possible match: only recognized URL signing parameters differ.</span>}
+                      {isTorrent && <span>Cross-protocol match; torrent pieces cannot resume into an HTTP partial file.</span>}
                       <span title={match.location}>{match.location}</span>
                     </div>
                     <div className="duplicate-download-match-actions">
-                      <button className="quiet-button" onClick={() => chooseDuplicateAction(match, canResume ? "resume" : "view")} type="button">
-                        {canResume ? "Resume existing" : "View existing"}
+                      <button className="quiet-button" disabled={!canResume || addTransferBusy} onClick={() => chooseDuplicateAction(match, "resume")} type="button">
+                        Resume Existing
                       </button>
-                      {canRefresh && (
-                        <button className="quiet-button" onClick={() => chooseDuplicateAction(match, "refresh")} type="button">
-                          Update URL & resume
+                      <button className="quiet-button" disabled={!canRefresh || addTransferBusy} onClick={() => chooseDuplicateAction(match, "refresh")} type="button">
+                        Update URL
+                      </button>
+                      {duplicateDownloadPrompt.incoming.kind !== "torrent" &&
+                        !isTorrent && match.state === "completed" && match.name === duplicateDownloadPrompt.incoming.name && (
+                        <button className="quiet-button danger" disabled={addTransferBusy} onClick={() => void overwriteDuplicate(match)} type="button">
+                          Overwrite after download
                         </button>
                       )}
                     </div>
@@ -2347,7 +2753,54 @@ function App() {
             </p>
             <div className="download-confirm-actions">
               <button className="quiet-button" onClick={() => setDuplicateDownloadPrompt(undefined)} type="button">Cancel</button>
-              <button className="primary-button" onClick={downloadAnotherCopy} type="button">Download another copy</button>
+              <button className="primary-button" disabled={addTransferBusy} onClick={() => void downloadAnyway()} type="button">
+                {addTransferBusy ? "Starting..." : duplicateDownloadPrompt.incoming.kind === "torrent" ? "Add Another Torrent" : "Download Anyway"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {duplicateTorrentPrompt && (
+        <div className="download-confirm-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setDuplicateTorrentPrompt(undefined);
+        }} role="presentation">
+          <section className="download-confirm-modal duplicate-download-modal" role="dialog" aria-modal="true" aria-labelledby="duplicate-torrent-title">
+            <div className="download-confirm-heading">
+              <div>
+                <h2 id="duplicate-torrent-title">This torrent may already exist</h2>
+                <p className="download-source" title={duplicateTorrentPrompt.source}>{duplicateTorrentPrompt.source}</p>
+              </div>
+              <button className="quiet-button" onClick={() => setDuplicateTorrentPrompt(undefined)} type="button">Close</button>
+            </div>
+            <p className="duplicate-download-explainer">
+              Splixo found a torrent with the same URL or filename. Choose an existing transfer or add another copy.
+            </p>
+            <div className="duplicate-download-list">
+              {duplicateTorrentPrompt.matches.map((match) => {
+                const isDownload = match.kind === "download";
+                const canResume = match.canResume && (match.state === "paused" || match.state === "failed");
+                return (
+                <article className="duplicate-download-match" key={match.id}>
+                  <div className="duplicate-download-match-info">
+                    <strong>{match.name || (isDownload ? "Unnamed download" : "Torrent metadata is loading")}</strong>
+                    <span>{match.state} · {fileSize(match.downloaded)} of {fileSize(match.size)}</span>
+                    {isDownload && <span>Cross-protocol match; HTTP chunks cannot resume into torrent pieces.</span>}
+                    <span title={match.location}>{match.location}</span>
+                  </div>
+                  <div className="duplicate-download-match-actions">
+                    <button className="quiet-button" onClick={() => showDuplicateTorrent(match)} type="button">View existing</button>
+                    {canResume && <button className="quiet-button" onClick={() => resumeDuplicateTorrent(match)} type="button">Resume Existing</button>}
+                  </div>
+                </article>
+                );
+              })}
+            </div>
+            <div className="download-confirm-actions">
+              <button className="quiet-button" onClick={() => setDuplicateTorrentPrompt(undefined)} type="button">Cancel</button>
+              <button className="primary-button" disabled={addTransferBusy} onClick={addAnotherTorrentCopy} type="button">
+                {addTransferBusy ? "Adding..." : "Add another copy"}
+              </button>
             </div>
           </section>
         </div>
@@ -2364,7 +2817,11 @@ function App() {
               <span>Replacement HTTP(S) URL</span>
               <input autoFocus onChange={(event) => setRefreshAddressDialog({ ...refreshAddressDialog, url: event.target.value })} required type="url" value={refreshAddressDialog.url} />
             </label>
-            <p className="refresh-address-note">Splixo verifies the file size and server validator before resuming the existing partial download.</p>
+            <p className="refresh-address-note">
+              {refreshAddressDialog.autoDetected
+                ? "The server rejected this address or its file changed. Enter a fresh URL; Splixo verifies it before reusing safe partial progress."
+                : "Splixo verifies the file size and server validator before resuming the existing partial download."}
+            </p>
             <div className="download-confirm-actions">
               <button className="primary-button" disabled={selectedNetworks.length === 0} type="submit">Verify &amp; Resume</button>
             </div>
@@ -2372,25 +2829,29 @@ function App() {
         </div>
       )}
       {movingTransfer && (() => {
-        const task = movingTransfer.kind === "downloads"
-          ? downloadTasks.find((item) => item.id === movingTransfer.id)
-          : torrentTasks.find((item) => item.id === movingTransfer.id);
-        if (!task) return null;
+        const tasks = movingTransfer.kind === "downloads" ? downloadTasks : torrentTasks;
+        const movingTasks = movingTransfer.ids
+          .map((id) => tasks.find((item) => item.id === id))
+          .filter((task): task is Download | TorrentDownload => task !== undefined);
+        if (movingTasks.length === 0) return null;
+        const task = movingTasks[0];
+        const count = movingTasks.length;
+        const transferName = movingTransfer.kind === "downloads" ? "download" : "torrent";
+        const activeTasks = movingTasks.filter((item) => ["downloading", "metadata"].includes(item.state));
         return (
           <div className="download-confirm-backdrop" onMouseDown={(event) => {
             if (!moveBusy && event.target === event.currentTarget) setMovingTransfer(undefined);
           }} role="presentation">
             <section aria-labelledby="move-transfer-title" aria-modal="true" className="download-confirm-modal move-transfer-modal" role="dialog">
               <div className="download-confirm-heading">
-                <div><p className="eyebrow">MOVE TRANSFER</p><h2 id="move-transfer-title">{task.name}</h2></div>
+                <div>
+                  <p className="eyebrow">{count === 1 ? "MOVE TRANSFER" : `MOVE ${count} TRANSFERS`}</p>
+                  <h2 id="move-transfer-title">{count === 1 ? task.name : `Move ${count} ${transferName}s`}</h2>
+                </div>
                 <button className="quiet-button" disabled={moveBusy} onClick={() => setMovingTransfer(undefined)} type="button">Close</button>
               </div>
-              {["downloading", "metadata"].includes(task.state) && (
-                <p className="refresh-address-note">
-                  {task.canResume || movingTransfer.kind === "torrents"
-                    ? "Splixo will pause this transfer while moving its files, then resume it automatically."
-                    : "Splixo will pause this download to move its file. This transfer cannot resume automatically."}
-                </p>
+              {activeTasks.length > 0 && (
+                <p className="refresh-address-note">Active transfers will pause while moving and resume afterward when supported.</p>
               )}
               <label className="refresh-address-field">
                 <span>Destination folder</span>
@@ -2400,10 +2861,31 @@ function App() {
                 </span>
               </label>
               {moveError && <p className="transfer-form-error" role="alert">{moveError}</p>}
+              {moveConflictDetected && movingTransfer.kind === "downloads" && (
+                <div className="move-conflict-actions" role="group" aria-label="Choose what to do with the existing file">
+                  <p>A file with this name already exists in the destination.</p>
+                  <button
+                    className="quiet-button"
+                    disabled={moveBusy}
+                    onClick={() => void moveTransfer("number")}
+                    type="button"
+                  >
+                    Keep both — add (2)
+                  </button>
+                  <button
+                    className="quiet-button"
+                    disabled={moveBusy}
+                    onClick={() => void moveTransfer("replace")}
+                    type="button"
+                  >
+                    Replace existing file
+                  </button>
+                </div>
+              )}
               <div className="download-confirm-actions">
                 <button className="quiet-button" disabled={moveBusy} onClick={() => setMovingTransfer(undefined)} type="button">Cancel</button>
                 <button className="primary-button" disabled={moveBusy || !moveDestination.trim()} onClick={() => void moveTransfer()} type="button">
-                  {moveBusy ? "Moving..." : "Move"}
+                  {moveBusy ? "Moving..." : count === 1 ? "Move" : `Move ${count} items`}
                 </button>
               </div>
             </section>
@@ -2626,7 +3108,6 @@ function App() {
               <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="up" size={18} /><span>Up</span></button>
               <button className="toolbar-button" disabled title="Transfers start immediately; queue ordering is unavailable." onClick={() => setNotice("Queue ordering is unavailable while transfers start immediately.")} type="button"><Icon name="down" size={18} /><span>Down</span></button>
               <button className="toolbar-button" onClick={() => setNotice("Speed caps are configured per adapter in System-wide Router.")} type="button"><Icon name="gauge" size={18} /><span>Speed Limiter</span></button>
-              <button className="toolbar-button" onClick={() => setActiveTab("system")} type="button"><Icon name="settings" size={18} /><span>Options</span></button>
             </div>
           )}
       <div className="system-panel">
@@ -3078,15 +3559,8 @@ function App() {
           <div><small>TOTAL SYSTEM ↑</small><strong>{speed(systemUploadSpeed)}</strong></div>
         </div>
         {notice && !addDialog && <p className="notice" role="status">{notice}</p>}
-        <div className="transfer-selection-bar" aria-live="polite">
-          <span>{visibleTorrentSelectionCount} of {sortedTorrentTasks.length} visible selected</span>
-          <small className="transfer-selection-hint">↑/↓ move · Shift extends · Ctrl/Cmd+A all · Delete remove</small>
-          <button className="quiet-button" disabled={sortedTorrentTasks.length === 0 || visibleTorrentSelectionCount === sortedTorrentTasks.length} onClick={() => selectVisibleTransfers("torrents", true)} type="button">Select all visible</button>
-          <button className="quiet-button" disabled={visibleTorrentSelectionCount === 0} onClick={() => selectVisibleTransfers("torrents", false)} type="button">Clear</button>
-          <button className="quiet-button danger" disabled={visibleTorrentSelectionCount === 0} onClick={() => requestRemoveTransfers("torrents", sortedTorrentTasks.filter((task) => selectedTorrentIds.has(task.id)).map((task) => task.id))} type="button">Remove selected</button>
-        </div>
         <div
-          aria-label="Torrent transfers. Click a row to focus the list; use Up and Down to navigate and Shift+Up or Down to extend selection. Use row checkboxes, Ctrl or Cmd+click, or Shift+click to select multiple. Ctrl or Cmd+A selects all visible rows; Delete opens remove options."
+          aria-label="Torrent transfers. Click a row to select it; use Ctrl or Cmd+click or Shift+click to select multiple. Use Up and Down to navigate, Shift+Up or Down to extend selection, Ctrl or Cmd+A to select all visible rows, and Delete to open remove options."
           className="transfer-table-wrap"
           onKeyDown={(event) => handleTransferListKeyDown("torrents", event)}
           role="group"
@@ -3117,15 +3591,6 @@ function App() {
                     onDoubleClick={(event) => openTransferProperties("torrents", task.id, event)}
                   >
                     <td>
-                      <input
-                        aria-label={`Select ${task.name || "torrent"}`}
-                        checked={selectedTorrentIds.has(task.id)}
-                        className="transfer-row-checkbox"
-                        onChange={(event) => setTransferChecked("torrents", task.id, event.target.checked)}
-                        onClick={(event) => event.stopPropagation()}
-                        onDoubleClick={(event) => event.stopPropagation()}
-                        type="checkbox"
-                      />
                       <button className="transfer-name" type="button">{task.name || "Fetching metadata"}</button>
                       {task.error && <small className="download-error">{task.error}</small>}
                     </td>
@@ -3133,8 +3598,8 @@ function App() {
                     <td><span className={`transfer-state ${task.state}`}>{task.state}</span></td>
                     <td>
                       <div className="transfer-progress">
-                        <div className="progress-track"><span style={{ width: `${task.progress}%` }} /></div>
-                        <small>{task.progress.toFixed(1)}% · {fileSize(task.downloaded)}</small>
+                        <div className="progress-track"><span style={{ width: `${boundedPercent(task.progress)}%` }} /></div>
+                        <small>{boundedPercent(task.progress).toFixed(1)}% · {fileSize(task.downloaded)}</small>
                       </div>
                     </td>
                     <td>{speed(task.speedBps)}</td>
@@ -3305,7 +3770,7 @@ function App() {
             <p>
               <strong>{fileSize(download?.downloaded ?? 0)}</strong> of {fileSize(download?.size ?? 0)}
               <span className="separator"> · </span>
-              {download ? `${download.progress.toFixed(1)}%` : "Paste a link to start"}
+              {download ? `${boundedPercent(download.progress).toFixed(1)}%` : "Paste a link to start"}
               {download?.error && <span className="download-error"> · {download.error}</span>}
             </p>
           </div>
@@ -3328,12 +3793,12 @@ function App() {
           <div
             className="progress-track overall-progress"
             role="progressbar"
-            aria-valuenow={download?.progress ?? 0}
+            aria-valuenow={boundedPercent(download?.progress ?? 0)}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label="Download progress"
           >
-              <span style={{ width: `${download?.progress ?? 0}%` }} />
+              <span style={{ width: `${boundedPercent(download?.progress ?? 0)}%` }} />
           </div>
         </div>
 
@@ -3372,14 +3837,6 @@ function App() {
       </section>
 
         <section className="transfer-queue" aria-label="Download queue">
-          <div className="download-location-setting">
-            <div>
-              <small>DEFAULT DOWNLOAD LOCATION</small>
-              <strong title={downloadLocation}>{downloadLocation || "Loading…"}</strong>
-              <span>New downloads use this folder; remembered category folders still take priority.</span>
-            </div>
-            <button className="quiet-button" onClick={() => void changeDefaultDownloadLocation()} type="button">Change folder</button>
-          </div>
           <div className="transfer-queue-heading">
             <div><p className="eyebrow">DOWNLOAD MANAGER</p><h2>All downloads</h2></div>
             <span>{activeDownloadCount} active · {downloadTasks.length} total</span>
@@ -3390,15 +3847,8 @@ function App() {
             <div><small>TOTAL SYSTEM ↓</small><strong>{speed(systemDownloadSpeed)}</strong></div>
             <div><small>TOTAL SYSTEM ↑</small><strong>{speed(systemUploadSpeed)}</strong></div>
           </div>
-          <div className="transfer-selection-bar" aria-live="polite">
-            <span>{visibleDownloadSelectionCount} of {sortedDownloadTasks.length} visible selected</span>
-            <small className="transfer-selection-hint">↑/↓ move · Shift extends · Ctrl/Cmd+A all · Delete remove</small>
-            <button className="quiet-button" disabled={sortedDownloadTasks.length === 0 || visibleDownloadSelectionCount === sortedDownloadTasks.length} onClick={() => selectVisibleTransfers("downloads", true)} type="button">Select all visible</button>
-            <button className="quiet-button" disabled={visibleDownloadSelectionCount === 0} onClick={() => selectVisibleTransfers("downloads", false)} type="button">Clear</button>
-            <button className="quiet-button danger" disabled={visibleDownloadSelectionCount === 0} onClick={() => requestRemoveTransfers("downloads", sortedDownloadTasks.filter((task) => selectedDownloadIds.has(task.id)).map((task) => task.id))} type="button">Remove selected</button>
-          </div>
           <div
-            aria-label="Download transfers. Click a row to focus the list; use Up and Down to navigate and Shift+Up or Down to extend selection. Use row checkboxes, Ctrl or Cmd+click, or Shift+click to select multiple. Ctrl or Cmd+A selects all visible rows; Delete opens remove options."
+            aria-label="Download transfers. Click a row to select it; use Ctrl or Cmd+click or Shift+click to select multiple. Use Up and Down to navigate, Shift+Up or Down to extend selection, Ctrl or Cmd+A to select all visible rows, and Delete to open remove options."
             className="transfer-table-wrap"
             onKeyDown={(event) => handleTransferListKeyDown("downloads", event)}
             role="group"
@@ -3428,26 +3878,32 @@ function App() {
                       onDoubleClick={(event) => openTransferProperties("downloads", task.id, event)}
                     >
                       <td>
-                        <input
-                          aria-label={`Select ${task.name || "unnamed download"}`}
-                          checked={selectedDownloadIds.has(task.id)}
-                          className="transfer-row-checkbox"
-                          onChange={(event) => setTransferChecked("downloads", task.id, event.target.checked)}
-                          onClick={(event) => event.stopPropagation()}
-                          onDoubleClick={(event) => event.stopPropagation()}
-                          type="checkbox"
-                        />
                         <button className="transfer-name" title={task.name || "Unnamed download"} type="button">
                           {task.name || "Unnamed download"}
                         </button>
                         {task.error && <small className="download-error">{task.error}</small>}
+                        <div className="transfer-row-actions">
+                          {["paused", "failed"].includes(task.state) && (
+                            <button className="quiet-button" onClick={(event) => { event.stopPropagation(); setRefreshAddressDialog({ id: task.id, name: task.name, url: task.source }); }} type="button">Update URL</button>
+                          )}
+                          {task.autoRetry && <small className="auto-retry-indicator">Auto-retrying when online</small>}
+                        </div>
                       </td>
                       <td>{fileSize(task.size)}</td>
-                      <td><span className={`transfer-state ${task.state}`}>{task.state}</span></td>
+                      <td><span className={`transfer-state ${task.state}`}>{task.state === "verifying" ? "Verifying" : task.state}</span></td>
                       <td>
                         <div className="transfer-progress">
-                          <div className="progress-track"><span style={{ width: `${task.progress}%` }} /></div>
-                          <small>{task.progress.toFixed(1)}% · {fileSize(task.downloaded)}</small>
+                          {task.state === "verifying" ? (
+                            <>
+                              <div className="progress-track"><span style={{ width: `${boundedPercent(task.verificationProgress ?? 0)}%` }} /></div>
+                              <small>{task.verificationStatus ?? "Verifying existing data"}… {boundedPercent(task.verificationProgress ?? 0).toFixed(0)}% · {fileSize(task.verificationDone ?? 0)} / {fileSize(task.verificationTotal ?? 0)}</small>
+                            </>
+                          ) : (
+                            <>
+                              <div className="progress-track"><span style={{ width: `${boundedPercent(task.progress)}%` }} /></div>
+                              <small>{boundedPercent(task.progress).toFixed(1)}% · {fileSize(task.downloaded)}</small>
+                            </>
+                          )}
                         </div>
                       </td>
                       <td>{speed(task.speedBps)}</td>
@@ -3489,13 +3945,18 @@ function App() {
               : torrentTasks.find((item) => item.id === contextMenu.id);
             if (!task) return null;
             const active = ["downloading", "metadata", "cancelling", "resuming"].includes(task.state);
+            const contextTasks = contextMenu.kind === "downloads" ? downloadTasks : torrentTasks;
+            const moveDisabled = contextMenu.ids.some((id) => {
+              const selectedTask = contextTasks.find((item) => item.id === id);
+              return selectedTask !== undefined && ["cancelling", "moving", "resuming"].includes(selectedTask.state);
+            });
             return [
               ["Open File", "open", contextMenu.kind === "downloads" ? task.state !== "completed" : task.downloaded === 0],
               ["Open Containing Folder", "folder", false],
               ["Resume", "resume", !task.canResume],
               ["Pause", "pause", !active],
               ["Stop", "stop", !active],
-              ["Move...", "move", ["cancelling", "moving", "resuming"].includes(task.state)],
+              [contextMenu.ids.length > 1 ? `Move ${contextMenu.ids.length} items...` : "Move...", "move", moveDisabled],
               ["Move Up in Queue", "move-up", true],
               ["Move Down in Queue", "move-down", true],
               ["Refresh URL", "refresh", contextMenu.kind !== "downloads" || !["paused", "failed"].includes(task.state)],

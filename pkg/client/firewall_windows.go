@@ -3,6 +3,7 @@
 package client
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -53,7 +54,8 @@ func InstallWindowsFirewallRules() error {
 	}
 	netsh := filepath.Join(systemRoot, "System32", "netsh.exe")
 	for _, name := range legacyEthifyFirewallRuleNames {
-		if _, err := exec.Command(netsh, "advfirewall", "firewall", "delete", "rule", "name="+name).CombinedOutput(); err != nil {
+		output, err := exec.Command(netsh, "advfirewall", "firewall", "delete", "rule", "name="+name).CombinedOutput()
+		if err != nil && !isMissingFirewallRule(output) {
 			return fmt.Errorf("remove legacy firewall rule %q: %w", name, err)
 		}
 	}
@@ -73,4 +75,8 @@ func InstallWindowsFirewallRules() error {
 		}
 	}
 	return nil
+}
+
+func isMissingFirewallRule(output []byte) bool {
+	return bytes.Contains(output, []byte("No rules match the specified criteria."))
 }

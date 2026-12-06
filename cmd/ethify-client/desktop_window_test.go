@@ -7,13 +7,36 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"syscall"
 	"testing"
+	"unsafe"
 )
+
+func TestNewPropertyStringVariant(t *testing.T) {
+	variant, contents, err := newPropertyStringVariant("Splixo")
+	if err != nil {
+		t.Fatalf("newPropertyStringVariant() error = %v", err)
+	}
+
+	if variant.valueType != propVariantTypeLPWSTR {
+		t.Fatalf("property string type = %d; want %d", variant.valueType, propVariantTypeLPWSTR)
+	}
+	if got := syscall.UTF16ToString(unsafe.Slice(contents, len("Splixo")+1)); got != "Splixo" {
+		t.Fatalf("property string = %q; want Splixo", got)
+	}
+	if variant.value != uintptr(unsafe.Pointer(contents)) {
+		t.Fatal("property value pointer does not reference its UTF-16 string")
+	}
+}
 
 func TestDesktopBridgeLocalRouterControls(t *testing.T) {
 	active := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			if r.Header.Get("X-Splixo-Request") != "1" {
+				http.Error(w, "missing request intent header", http.StatusForbidden)
+				return
+			}
 			var request struct {
 				Enabled bool `json:"enabled"`
 			}

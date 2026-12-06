@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
     "build": "node scripts/clean-assets.mjs && vite build",
     "preview": "vite preview",
     "format": "oxfmt"

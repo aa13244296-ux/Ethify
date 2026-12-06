@@ -28,7 +28,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 
 if (-not $Executable) {
-    $candidate = Join-Path (Split-Path -Parent $PSScriptRoot) "dist\Splixo-1.2.0-windows-x64\Splixo.exe"
+    $candidate = Join-Path (Split-Path -Parent $PSScriptRoot) "dist\Splixo-1.3.0-windows-x64\Splixo.exe"
     if (-not (Test-Path $candidate)) {
         throw "Executable not found. Pass -Executable C:\path\to\Splixo.exe"
     }

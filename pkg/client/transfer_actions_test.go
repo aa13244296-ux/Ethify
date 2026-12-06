@@ -1,9 +1,12 @@
 package client
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestDownloadManagerMovePreservesPartialResumeData(t *testing.T) {
@@ -72,6 +75,160 @@ func TestDownloadManagerMovePreservesPartialResumeData(t *testing.T) {
 	}
 	if got := restored.snapshot().Location; got != expectedPath {
 		t.Fatalf("restored location = %q, want %q", got, expectedPath)
+	}
+}
+
+func TestDownloadManagerMoveNumbersExistingDestination(t *testing.T) {
+	root := t.TempDir()
+	sourceDir := filepath.Join(root, "source")
+	destination := filepath.Join(root, "destination")
+	for _, directory := range []string{sourceDir, destination} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(sourceDir, "SFX 1.8.34.7z"):      "moving file",
+		filepath.Join(destination, "SFX 1.8.34.7z"):    "existing file",
+		filepath.Join(destination, "SFX 1.8.34(2).7z"): "older numbered file",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager := NewDownloadManager(root)
+	t.Cleanup(func() { _ = manager.Close() })
+	id := "number-move-test"
+	source := filepath.Join(sourceDir, "SFX 1.8.34.7z")
+	task := &downloadTask{id: id, name: filepath.Base(source), state: "completed", final: source}
+	manager.tasks[id] = task
+	manager.reserved[source] = struct{}{}
+
+	snapshot, err := manager.MoveWithConflictPolicy(id, destination, "number")
+	if err != nil {
+		t.Fatalf("move with numbered conflict policy: %v", err)
+	}
+	want := filepath.Join(destination, "SFX 1.8.34(3).7z")
+	if snapshot.Name != filepath.Base(want) || snapshot.Location != want {
+		t.Fatalf("numbered destination = %q (%q), want %q", snapshot.Name, snapshot.Location, want)
+	}
+	for path, wantContent := range map[string]string{
+		filepath.Join(destination, "SFX 1.8.34.7z"):    "existing file",
+		filepath.Join(destination, "SFX 1.8.34(2).7z"): "older numbered file",
+		want: "moving file",
+	} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != wantContent {
+			t.Errorf("file %q = %q, %v; want %q", path, got, err, wantContent)
+		}
+	}
+}
+
+func TestDownloadManagerMoveReplacesExistingDestination(t *testing.T) {
+	root := t.TempDir()
+	sourceDir := filepath.Join(root, "source")
+	destination := filepath.Join(root, "destination")
+	for _, directory := range []string{sourceDir, destination} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(sourceDir, "archive.7z")
+	target := filepath.Join(destination, "archive.7z")
+	if err := os.WriteFile(source, []byte("new contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("old contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDownloadManager(root)
+	t.Cleanup(func() { _ = manager.Close() })
+	id := "replace-move-test"
+	manager.tasks[id] = &downloadTask{id: id, name: filepath.Base(source), state: "completed", final: source}
+	manager.reserved[source] = struct{}{}
+
+	snapshot, err := manager.MoveWithConflictPolicy(id, destination, "replace")
+	if err != nil {
+		t.Fatalf("move with replace conflict policy: %v", err)
+	}
+	if snapshot.Location != target {
+		t.Fatalf("replacement location = %q, want %q", snapshot.Location, target)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "new contents" {
+		t.Fatalf("replacement contents = %q, %v; want new contents", got, err)
+	}
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source file still exists after move: %v", err)
+	}
+}
+
+func TestDownloadManagerPartialMoveReplacementPreservesDestinationUntilComplete(t *testing.T) {
+	root := t.TempDir()
+	sourceDir := filepath.Join(root, "source")
+	destination := filepath.Join(root, "destination")
+	for _, directory := range []string{sourceDir, destination} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := "archive.7z"
+	oldID := "1111111111111111"
+	newID := "2222222222222222"
+	target := filepath.Join(destination, name)
+	oldPart := filepath.Join(sourceDir, name+"."+newID+".part")
+	if err := os.WriteFile(target, []byte("old complete contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPart, []byte("partial new contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDownloadManager(root)
+	t.Cleanup(func() { _ = manager.Close() })
+	oldTask := &downloadTask{id: oldID, name: name, state: "completed", final: target}
+	newTask := &downloadTask{
+		id:         newID,
+		name:       name,
+		state:      "paused",
+		size:       int64(len("partial new contents")),
+		partPath:   oldPart,
+		final:      filepath.Join(sourceDir, name),
+		target:     "https://example.test/archive.7z",
+		resumePath: filepath.Join(manager.resumeDir, newID+".json"),
+		chunkSize:  int64(len("partial new contents")),
+		completed:  []bool{false},
+	}
+	manager.tasks[oldID] = oldTask
+	manager.tasks[newID] = newTask
+	manager.reserved[target] = struct{}{}
+	manager.reserved[newTask.final] = struct{}{}
+
+	snapshot, err := manager.MoveWithConflictPolicy(newID, destination, "replace")
+	if err != nil {
+		t.Fatalf("move partial download with replacement policy: %v", err)
+	}
+	if snapshot.Location != target {
+		t.Fatalf("displayed replacement location = %q, want %q", snapshot.Location, target)
+	}
+	oldContents, err := os.ReadFile(target)
+	if err != nil || string(oldContents) != "old complete contents" {
+		t.Fatalf("destination changed before replacement completed: %q, %v", oldContents, err)
+	}
+	if _, err := os.Stat(newTask.partPath); err != nil {
+		t.Fatalf("moved partial download is missing: %v", err)
+	}
+	if err := os.WriteFile(newTask.final, []byte("new complete contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.finalizeReplacement(newTask); err != nil {
+		t.Fatalf("finalize moved replacement: %v", err)
+	}
+	newContents, err := os.ReadFile(target)
+	if err != nil || string(newContents) != "new complete contents" {
+		t.Fatalf("completed replacement contents = %q, %v", newContents, err)
+	}
+	if _, exists := manager.tasks[oldID]; exists {
+		t.Fatal("replaced completed transfer remains in the manager")
 	}
 }
 
@@ -252,5 +409,121 @@ func TestTorrentDataPathRejectsUnsafeNames(t *testing.T) {
 		if path, err := torrentDataPath(t.TempDir(), name); err == nil {
 			t.Errorf("torrentDataPath(%q) = %q, want an error", name, path)
 		}
+	}
+}
+
+func TestDownloadReplacementKeepsOriginalUntilReplacementIsReady(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "same.bin")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldID := "1111111111111111"
+	newID := "2222222222222222"
+	oldCtx, oldCancel := context.WithCancel(context.Background())
+	oldTask := &downloadTask{
+		id:      oldID,
+		name:    "same.bin",
+		state:   "completed",
+		final:   target,
+		ctx:     oldCtx,
+		cancel:  oldCancel,
+		addedAt: time.Now(),
+	}
+	t.Cleanup(oldCancel)
+	manager := &DownloadManager{
+		tasks:     map[string]*downloadTask{oldID: oldTask},
+		reserved:  map[string]struct{}{target: {}},
+		outputDir: root,
+	}
+
+	staging, replaceTo, err := manager.reserveStartPath(root, "same.bin", newID, oldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaceTo != target {
+		t.Fatalf("replacement target = %q, want %q", replaceTo, target)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "original" {
+		t.Fatalf("original file changed before replacement completed: %q, %v", got, err)
+	}
+	if err := os.WriteFile(staging, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	newTask := &downloadTask{id: newID, final: staging, replaceID: oldID, replaceTo: target}
+	if err := manager.finalizeReplacement(newTask); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "replacement" {
+		t.Fatalf("replacement contents = %q, want replacement", got)
+	}
+	if _, exists := manager.tasks[oldID]; exists {
+		t.Fatal("replaced transfer still exists in the manager")
+	}
+}
+
+func TestDownloadReplacementRestoresAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "same.bin")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDownloadManager(root)
+	oldID := "1111111111111111"
+	newID := "2222222222222222"
+	oldTask := &downloadTask{id: oldID, name: "same.bin", state: "completed", final: target}
+	manager.tasks[oldID] = oldTask
+	manager.reserved[target] = struct{}{}
+	staging, replaceTo, err := manager.reserveStartPath(root, "same.bin", newID, oldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partPath := staging + "." + newID + ".part"
+	part, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := part.Truncate(100); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &downloadTask{
+		id:         newID,
+		name:       "same.bin",
+		state:      "paused",
+		size:       100,
+		file:       part,
+		partPath:   partPath,
+		final:      staging,
+		replaceID:  oldID,
+		replaceTo:  replaceTo,
+		target:     "https://example.test/same.bin",
+		resumePath: filepath.Join(manager.resumeDir, newID+".json"),
+		ctx:        ctx,
+		cancel:     cancel,
+		chunkSize:  100,
+		completed:  []bool{false},
+	}
+	manager.tasks[newID] = task
+	if err := task.persistResumeState(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+
+	restarted := NewDownloadManager(root)
+	t.Cleanup(func() { _ = restarted.Close() })
+	restored, ok := restarted.tasks[newID]
+	if !ok {
+		t.Fatal("pending replacement was not restored")
+	}
+	if restored.replaceTo != target || restored.final != staging {
+		t.Fatalf("restored replacement paths = %q -> %q, want %q -> %q", restored.final, restored.replaceTo, staging, target)
 	}
 }

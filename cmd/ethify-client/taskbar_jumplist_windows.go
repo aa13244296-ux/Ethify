@@ -23,11 +23,25 @@ var (
 	setCurrentProcessAppIDProc   = shell32DLL.NewProc("SetCurrentProcessExplicitAppUserModelID")
 	getPropertyStoreFromNameProc = shell32DLL.NewProc("SHGetPropertyStoreFromParsingName")
 	ole32DLL                     = syscall.NewLazyDLL("ole32.dll")
-	coTaskMemAllocProc           = ole32DLL.NewProc("CoTaskMemAlloc")
 	coInitializeExProc           = ole32DLL.NewProc("CoInitializeEx")
-	coUninitializeProc           = ole32DLL.NewProc("CoUninitialize")
-	propVariantClearProc         = ole32DLL.NewProc("PropVariantClear")
+	user32DLL                    = syscall.NewLazyDLL("user32.dll")
+	enumWindowsProc              = user32DLL.NewProc("EnumWindows")
+	getWindowProcessIDProc       = user32DLL.NewProc("GetWindowThreadProcessId")
+	isWindowVisibleProc          = user32DLL.NewProc("IsWindowVisible")
+	loadImageProc                = user32DLL.NewProc("LoadImageW")
+	sendMessageProc              = user32DLL.NewProc("SendMessageW")
+	destroyIconProc              = user32DLL.NewProc("DestroyIcon")
 	jumpListUpdateMu             sync.Mutex
+	windowIconHandles            []uintptr
+)
+
+const (
+	propVariantTypeLPWSTR = 31
+	wmSetIcon             = 0x0080
+	iconSmall             = 0
+	iconBig               = 1
+	imageIcon             = 1
+	loadImageFromFile     = 0x0010
 )
 
 type propertyKey struct {
@@ -40,6 +54,93 @@ type propVariant struct {
 	reserved  [3]uint16
 	value     uintptr
 	padding   [8]byte
+}
+
+func setDesktopWindowIcon() error {
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve Splixo executable for window icon: %w", err)
+	}
+	iconPath := filepath.Join(filepath.Dir(executable), "icon.ico")
+	path, err := syscall.UTF16PtrFromString(iconPath)
+	if err != nil {
+		return fmt.Errorf("encode Splixo icon path: %w", err)
+	}
+	for _, proc := range []*syscall.LazyProc{loadImageProc, sendMessageProc, destroyIconProc} {
+		if err := proc.Find(); err != nil {
+			return fmt.Errorf("locate Windows icon API: %w", err)
+		}
+	}
+
+	smallIcon, err := loadTaskbarIcon(path, 16, 16)
+	if err != nil {
+		return err
+	}
+	largeIcon, err := loadTaskbarIcon(path, 32, 32)
+	if err != nil {
+		destroyIconProc.Call(smallIcon)
+		return err
+	}
+
+	window, err := visibleWindowForProcess(uint32(os.Getpid()))
+	if err != nil {
+		destroyIconProc.Call(smallIcon)
+		destroyIconProc.Call(largeIcon)
+		return err
+	}
+	if window == 0 {
+		destroyIconProc.Call(smallIcon)
+		destroyIconProc.Call(largeIcon)
+		return fmt.Errorf("could not find the Splixo desktop window")
+	}
+
+	sendMessageProc.Call(window, wmSetIcon, iconSmall, smallIcon)
+	sendMessageProc.Call(window, wmSetIcon, iconBig, largeIcon)
+	windowIconHandles = append(windowIconHandles, smallIcon, largeIcon)
+	runtime.KeepAlive(path)
+	return nil
+}
+
+func loadTaskbarIcon(path *uint16, width, height int) (uintptr, error) {
+	handle, _, callErr := loadImageProc.Call(
+		0,
+		uintptr(unsafe.Pointer(path)),
+		imageIcon,
+		uintptr(width),
+		uintptr(height),
+		loadImageFromFile,
+	)
+	if handle == 0 {
+		return 0, fmt.Errorf("load Splixo window icon at %dx%d: %v", width, height, callErr)
+	}
+	return handle, nil
+}
+
+func visibleWindowForProcess(processID uint32) (uintptr, error) {
+	for _, proc := range []*syscall.LazyProc{enumWindowsProc, getWindowProcessIDProc, isWindowVisibleProc} {
+		if err := proc.Find(); err != nil {
+			return 0, fmt.Errorf("locate Windows window enumeration API: %w", err)
+		}
+	}
+
+	var window uintptr
+	enumerate := func(candidate, _ uintptr) uintptr {
+		var candidateProcessID uint32
+		getWindowProcessIDProc.Call(candidate, uintptr(unsafe.Pointer(&candidateProcessID)))
+		if candidateProcessID != processID {
+			return 1
+		}
+		visible, _, _ := isWindowVisibleProc.Call(candidate)
+		if visible == 0 {
+			return 1
+		}
+		window = candidate
+		return 0
+	}
+	callback := syscall.NewCallback(enumerate)
+	enumWindowsProc.Call(callback, 0)
+	runtime.KeepAlive(enumerate)
+	return window, nil
 }
 
 func setSplixoAppUserModelID() error {
@@ -76,7 +177,7 @@ func setPinnedTaskbarShortcutAppID() error {
 	if err := checkHRESULT(result, "initialize COM for pinned shortcut"); err != nil {
 		return err
 	}
-	defer coUninitializeProc.Call()
+	defer ole.CoUninitialize()
 
 	path, err := syscall.UTF16PtrFromString(shortcut)
 	if err != nil {
@@ -103,17 +204,13 @@ func setPinnedTaskbarShortcutAppID() error {
 		formatID: *ole.NewGUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
 		property: 5,
 	}
-	value, err := setPropertyString(store, appIDKey, splixoAppUserModelID)
-	if err != nil {
+	if err := setPropertyString(store, appIDKey, splixoAppUserModelID); err != nil {
 		return fmt.Errorf("set pinned shortcut AppUserModelID: %w", err)
 	}
 	if err := callCOM(store, 7); err != nil {
-		if clearErr := clearPropertyValue(value); clearErr != nil {
-			return fmt.Errorf("commit pinned shortcut AppUserModelID: %w; %v", err, clearErr)
-		}
 		return fmt.Errorf("commit pinned shortcut AppUserModelID: %w", err)
 	}
-	return clearPropertyValue(value)
+	return nil
 }
 
 func startTaskbarJumpList(bridge *DesktopBridge) {
@@ -167,7 +264,7 @@ func updateTaskbarJumpList(routerActive bool) error {
 	if err := checkHRESULT(result, "initialize COM"); err != nil {
 		return err
 	}
-	defer coUninitializeProc.Call()
+	defer ole.CoUninitialize()
 
 	destinationList, err := ole.CreateInstance(
 		ole.NewGUID("77F10CF0-3DB5-4966-B520-B7C54FD35ED6"),
@@ -285,18 +382,11 @@ func addJumpListTask(collection *ole.IUnknown, executable, title, description, a
 		formatID: *ole.NewGUID("F29F85E0-4FF9-1068-AB91-08002B27B3D9"),
 		property: 2,
 	}
-	value, err := setPropertyString(propertyStore, titleKey, title)
-	if err != nil {
+	if err := setPropertyString(propertyStore, titleKey, title); err != nil {
 		return fmt.Errorf("set task title %q: %w", title, err)
 	}
 	if err := callCOM(propertyStore, 7); err != nil {
-		if clearErr := clearPropertyValue(value); clearErr != nil {
-			return fmt.Errorf("save task title %q: %w; %v", title, err, clearErr)
-		}
 		return fmt.Errorf("save task title %q: %w", title, err)
-	}
-	if err := clearPropertyValue(value); err != nil {
-		return fmt.Errorf("clear task title %q: %w", title, err)
 	}
 	if err := callCOM(collection, 5, uintptr(unsafe.Pointer(shellLink))); err != nil {
 		return fmt.Errorf("add task %q: %w", title, err)
@@ -304,39 +394,35 @@ func addJumpListTask(collection *ole.IUnknown, executable, title, description, a
 	return nil
 }
 
-func setPropertyString(store *ole.IUnknown, key propertyKey, value string) (*propVariant, error) {
-	utf16Value, err := syscall.UTF16FromString(value)
+func setPropertyString(store *ole.IUnknown, key propertyKey, value string) error {
+	variant, utf16Value, err := newPropertyStringVariant(value)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	byteSize := uintptr(len(utf16Value) * 2)
-	allocation, _, _ := coTaskMemAllocProc.Call(byteSize)
-	if allocation == 0 {
-		return nil, fmt.Errorf("allocate property string")
-	}
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(allocation)), len(utf16Value)), utf16Value)
 
-	variant := &propVariant{valueType: 31, value: allocation} // VT_LPWSTR
-	if err := callCOM(store, 6,
+	err = callCOM(store, 6,
 		uintptr(unsafe.Pointer(&key)),
-		uintptr(unsafe.Pointer(variant)),
-	); err != nil {
-		if clearErr := clearPropertyValue(variant); clearErr != nil {
-			return nil, fmt.Errorf("%w; %v", err, clearErr)
-		}
-		return nil, err
-	}
-	return variant, nil
+		uintptr(unsafe.Pointer(&variant)),
+	)
+	runtime.KeepAlive(utf16Value)
+	return err
 }
 
-func clearPropertyValue(value *propVariant) error {
-	result, _, _ := propVariantClearProc.Call(uintptr(unsafe.Pointer(value)))
-	return checkHRESULT(result, "clear property value")
+func newPropertyStringVariant(value string) (propVariant, *uint16, error) {
+	utf16Value, err := syscall.UTF16PtrFromString(value)
+	if err != nil {
+		return propVariant{}, nil, err
+	}
+
+	return propVariant{
+		valueType: propVariantTypeLPWSTR,
+		value:     uintptr(unsafe.Pointer(utf16Value)),
+	}, utf16Value, nil
 }
 
 func callCOM(object *ole.IUnknown, methodIndex uintptr, args ...uintptr) error {
-	vtable := *(*uintptr)(unsafe.Pointer(object))
-	method := *(*uintptr)(unsafe.Pointer(vtable + methodIndex*unsafe.Sizeof(uintptr(0))))
+	vtable := *(*unsafe.Pointer)(unsafe.Pointer(object))
+	method := *(*uintptr)(unsafe.Add(vtable, methodIndex*unsafe.Sizeof(uintptr(0))))
 	callArgs := make([]uintptr, 1, len(args)+1)
 	callArgs[0] = uintptr(unsafe.Pointer(object))
 	callArgs = append(callArgs, args...)

@@ -247,22 +247,38 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
 
     const isTorrent = isMagnet || /\.torrent(?:$|[?#])/i.test(url) ||
       /\.torrent$/i.test(requestedFilename || browserItem?.filename || "");
-    const filename = browserFilename(requestedFilename);
+    const filename = browserFilename(requestedFilename || browserItem?.filename);
     const headers = isMagnet ? {} : await browserHeaders(url, referer);
+    const size = Number.isFinite(browserItem?.totalBytes) && browserItem.totalBytes > 0
+      ? Math.floor(browserItem.totalBytes)
+      : 0;
     const response = await fetch(`${ethifyURL}/api/${isTorrent ? "torrents" : "downloads"}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify(isTorrent
         ? { source: url, interfaceIndices, headers }
-        : { url, interfaceIndices, headers, ...(filename ? { filename } : {}) }),
+        : { url, interfaceIndices, headers, size, ...(filename ? { filename } : {}) }),
     });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "Splixo could not capture this download");
-    if (typeof result.id !== "string" || !result.id) {
+    let result = await response.json().catch(() => ({}));
+    if (!response.ok && response.status === 409 && Array.isArray(result.duplicates)) {
+      const pendingResponse = await fetch(`${ethifyURL}/api/browser-downloads/pending`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ kind: isTorrent ? "torrent" : "download", url, filename, size, headers }),
+      });
+      const pendingResult = await pendingResponse.json().catch(() => ({}));
+      if (!pendingResponse.ok) {
+        throw new Error(pendingResult.error || "Splixo could not queue the duplicate decision");
+      }
+      result = { duplicatePending: true, name: filename || result.duplicates[0]?.name };
+    } else if (!response.ok) {
+      throw new Error(result.error || "Splixo could not capture this download");
+    }
+    if (!result.duplicatePending && (typeof result.id !== "string" || !result.id)) {
       throw new Error("Splixo accepted the request without returning a transfer ID");
     }
 
-    acceptedDownloadID = result.id;
+    acceptedDownloadID = result.id || "";
     let downloadAccepted = true;
     let historyWarning = "";
     if (browserItem) {
@@ -290,7 +306,9 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
       }
     }
     await reportConnection(ethifyURL);
-    const captured = `Captured ${result.name || (isTorrent ? "torrent" : "browser download")} in Splixo.`;
+    const captured = result.duplicatePending
+      ? `Duplicate detected: ${result.name || "browser download"}. Choose an action in Splixo.`
+      : `Captured ${result.name || (isTorrent ? "torrent" : "browser download")} in Splixo.`;
     await setResult(browserWasCanceled
       ? `${captured} ${historyWarning || "Removed the canceled Brave history entry."}`
       : captured);

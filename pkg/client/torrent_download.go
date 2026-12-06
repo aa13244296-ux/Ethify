@@ -28,6 +28,7 @@ import (
 const maxTorrentMetadataSize = 32 << 20
 
 type TorrentSnapshot struct {
+	Kind           string                `json:"kind"`
 	ID             string                `json:"id"`
 	Name           string                `json:"name"`
 	AddedAt        time.Time             `json:"addedAt"`
@@ -49,6 +50,8 @@ type TorrentSnapshot struct {
 	Trackers       []string              `json:"trackers"`
 	PeerAddresses  []string              `json:"peerAddresses"`
 	DHTNodes       int                   `json:"dhtNodes"`
+	InfoHashes     []string              `json:"infoHashes,omitempty"`
+	MatchReason    transferMatchReason   `json:"matchReason,omitempty"`
 }
 
 type TorrentFileSnapshot struct {
@@ -76,6 +79,7 @@ type torrentTask struct {
 	resumePath     string
 	metainfoPath   string
 	metainfoSaved  bool
+	infoHashes     []string
 	networks       []string
 	headers        http.Header
 	client         *torrent.Client
@@ -84,14 +88,17 @@ type torrentTask struct {
 }
 
 type TorrentManager struct {
-	mu        sync.RWMutex
-	tasks     map[string]*torrentTask
-	outputDir string
-	resumeDir string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	closed    bool
-	wg        sync.WaitGroup
+	mu                      sync.RWMutex
+	tasks                   map[string]*torrentTask
+	createLocks             transferCreationLocks
+	sharedCreateLocks       *transferCreationLocks
+	crossDownloadDuplicates func(string, string, string) []DownloadSnapshot
+	outputDir               string
+	resumeDir               string
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	closed                  bool
+	wg                      sync.WaitGroup
 }
 
 func NewTorrentManager(outputDir string) *TorrentManager {
@@ -143,6 +150,10 @@ func (m *TorrentManager) Start(ctx context.Context, source string, interfaceIndi
 }
 
 func (m *TorrentManager) StartWithHeaders(ctx context.Context, source string, interfaceIndices []int, rawHeaders map[string]string) (TorrentSnapshot, error) {
+	return m.StartWithHeadersAllowDuplicate(ctx, source, interfaceIndices, rawHeaders, false)
+}
+
+func (m *TorrentManager) StartWithHeadersAllowDuplicate(ctx context.Context, source string, interfaceIndices []int, rawHeaders map[string]string, allowDuplicate bool) (TorrentSnapshot, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -166,6 +177,11 @@ func (m *TorrentManager) StartWithHeaders(ctx context.Context, source string, in
 		parsed, err := url.ParseRequestURI(source)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return TorrentSnapshot{}, errors.New("enter a valid magnet link or HTTP(S) .torrent URL")
+		}
+	}
+	if !allowDuplicate {
+		if matches := m.FindDuplicates(source, "", ""); len(matches) > 0 {
+			return TorrentSnapshot{}, &duplicateTransferConflict{matches: matches}
 		}
 	}
 	networks, err := resolveTorrentNetworks(interfaceIndices)
@@ -211,6 +227,7 @@ func (m *TorrentManager) StartWithHeaders(ctx context.Context, source string, in
 		client:       client,
 		torrent:      torrentHandle,
 		cancel:       cancel,
+		infoHashes:   torrentInfoHashesFromSource(source),
 		networks:     make([]string, len(networks)),
 	}
 	for i, network := range networks {
@@ -227,21 +244,96 @@ func (m *TorrentManager) StartWithHeaders(ctx context.Context, source string, in
 		_ = task.removeResumeState()
 		return TorrentSnapshot{}, errors.Join(fmt.Errorf("save torrent resume data: %w", err), closeTorrentClient(client))
 	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
+	err = withUniqueTransferCreate(
+		m.creationLocks(),
+		task.source,
+		task.name,
+		"",
+		allowDuplicate,
+		m.FindDuplicates,
+		func() error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.closed {
+				return errors.New("torrent manager is closed")
+			}
+			m.tasks[id] = task
+			m.wg.Add(1)
+			return nil
+		},
+	)
+	if err != nil {
 		cancel()
 		_ = task.removeResumeState()
-		return TorrentSnapshot{}, errors.Join(errors.New("torrent manager is closed"), closeTorrentClient(client))
+		return TorrentSnapshot{}, errors.Join(err, closeTorrentClient(client))
 	}
-	m.tasks[id] = task
-	m.wg.Add(1)
-	m.mu.Unlock()
 	go func() {
 		defer m.wg.Done()
 		m.run(taskCtx, task)
 	}()
 	return task.snapshot(), nil
+}
+
+func (m *TorrentManager) FindDuplicates(source, filename, excludeID string) []TorrentSnapshot {
+	duplicates := m.findLocalDuplicates(source, filename, excludeID)
+	if m.crossDownloadDuplicates != nil {
+		for _, snapshot := range m.crossDownloadDuplicates(source, filename, excludeID) {
+			duplicates = append(duplicates, torrentSnapshotFromDownload(snapshot))
+		}
+	}
+	sort.Slice(duplicates, func(i, j int) bool {
+		return duplicates[i].AddedAt.After(duplicates[j].AddedAt)
+	})
+	return duplicates
+}
+
+func (m *TorrentManager) findLocalDuplicates(source, filename, excludeID string) []TorrentSnapshot {
+	if normalizedTransferSource(source) == "" && normalizedTransferFilename(filename) == "" {
+		return nil
+	}
+	incomingHashes := torrentInfoHashesFromSource(source)
+	m.mu.RLock()
+	tasks := make([]*torrentTask, 0, len(m.tasks))
+	for _, task := range m.tasks {
+		tasks = append(tasks, task)
+	}
+	m.mu.RUnlock()
+
+	var duplicates []TorrentSnapshot
+	for _, task := range tasks {
+		task.mu.Lock()
+		id, taskSource, taskName := task.id, task.source, task.name
+		infoHashes := append([]string(nil), task.infoHashes...)
+		task.mu.Unlock()
+		if id == excludeID {
+			continue
+		}
+		reason := transferIdentityMatch(source, filename, taskSource, taskName)
+		if len(incomingHashes) > 0 && len(infoHashes) > 0 {
+			if sameTorrentInfoHash(incomingHashes, infoHashes) {
+				reason = transferMatchTorrentHash
+			} else if reason == transferMatchFilename || reason == transferMatchSignedURL {
+				reason = ""
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		snapshot := task.snapshot()
+		snapshot.MatchReason = reason
+		duplicates = append(duplicates, snapshot)
+	}
+	sort.Slice(duplicates, func(i, j int) bool {
+		return duplicates[i].AddedAt.After(duplicates[j].AddedAt)
+	})
+	return duplicates
+}
+
+func (m *TorrentManager) creationLocks() *transferCreationLocks {
+	if m.sharedCreateLocks != nil {
+		return m.sharedCreateLocks
+	}
+	return &m.createLocks
 }
 
 func resolveTorrentNetworks(interfaceIndices []int) ([]DownloadNetwork, error) {
@@ -516,6 +608,7 @@ func (task *torrentTask) snapshot() TorrentSnapshot {
 		}
 	}
 	return TorrentSnapshot{
+		Kind:           "torrent",
 		ID:             task.id,
 		Name:           task.name,
 		AddedAt:        task.addedAt,
@@ -537,6 +630,7 @@ func (task *torrentTask) snapshot() TorrentSnapshot {
 		Trackers:       trackers,
 		PeerAddresses:  peerAddresses,
 		DHTNodes:       dhtNodes,
+		InfoHashes:     append([]string(nil), task.infoHashes...),
 	}
 }
 

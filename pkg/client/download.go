@@ -34,18 +34,62 @@ const (
 
 var errDownloadRangeUnsupported = errors.New("server stopped honoring byte-range requests")
 var (
-	downloadReadIdleTimeout = 30 * time.Second
-	errDownloadReadIdle     = fmt.Errorf("download response stalled: %w", context.DeadlineExceeded)
+	downloadReadIdleTimeout          = 30 * time.Second
+	errDownloadReadIdle              = fmt.Errorf("download response stalled: %w", context.DeadlineExceeded)
+	errDownloadRepresentationChanged = errors.New("download representation changed")
 )
 
-func calculateDownloadSHA256(path string) (string, int64, error) {
+type downloadHTTPStatusError struct {
+	statusCode int
+	message    string
+}
+
+func (err *downloadHTTPStatusError) Error() string {
+	return err.message
+}
+
+func downloadHTTPError(statusCode int, message string) error {
+	return &downloadHTTPStatusError{statusCode: statusCode, message: message}
+}
+
+type changedDownloadRepresentationError string
+
+func (err changedDownloadRepresentationError) Error() string {
+	return string(err)
+}
+
+func (changedDownloadRepresentationError) Is(target error) bool {
+	return target == errDownloadRepresentationChanged
+}
+
+func downloadNeedsAddressRefresh(err error) bool {
+	if errors.Is(err, errDownloadRepresentationChanged) {
+		return true
+	}
+	var statusErr *downloadHTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	switch statusErr.statusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return true
+	default:
+		return false
+	}
+}
+
+func calculateDownloadSHA256(path string) (digest string, size int64, retErr error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
 	hash := sha256.New()
-	size, err := io.Copy(hash, file)
+	size, err = io.Copy(hash, file)
 	if err != nil {
 		return "", 0, err
 	}
@@ -85,25 +129,36 @@ type downloadNetworkProbe struct {
 }
 
 type DownloadSnapshot struct {
-	ID         string                    `json:"id"`
-	Name       string                    `json:"name"`
-	AddedAt    time.Time                 `json:"addedAt"`
-	State      string                    `json:"state"`
-	Source     string                    `json:"source"`
-	Location   string                    `json:"location"`
-	Size       int64                     `json:"size"`
-	Downloaded int64                     `json:"downloaded"`
-	SpeedBps   int64                     `json:"speedBps"`
-	Progress   float64                   `json:"progress"`
-	Error      string                    `json:"error,omitempty"`
-	CanResume  bool                      `json:"canResume"`
-	SHA256     string                    `json:"sha256,omitempty"`
-	Networks   []DownloadNetworkSnapshot `json:"networks"`
+	Kind                   string                    `json:"kind"`
+	ID                     string                    `json:"id"`
+	Name                   string                    `json:"name"`
+	AddedAt                time.Time                 `json:"addedAt"`
+	State                  string                    `json:"state"`
+	Source                 string                    `json:"source"`
+	Location               string                    `json:"location"`
+	Size                   int64                     `json:"size"`
+	Downloaded             int64                     `json:"downloaded"`
+	SpeedBps               int64                     `json:"speedBps"`
+	Progress               float64                   `json:"progress"`
+	Error                  string                    `json:"error,omitempty"`
+	CanResume              bool                      `json:"canResume"`
+	AutoRetry              bool                      `json:"autoRetry"`
+	AddressRefreshRequired bool                      `json:"addressRefreshRequired,omitempty"`
+	RestartedFromStart     bool                      `json:"restartedFromStart,omitempty"`
+	SHA256                 string                    `json:"sha256,omitempty"`
+	MatchReason            transferMatchReason       `json:"matchReason,omitempty"`
+	VerificationStatus     string                    `json:"verificationStatus,omitempty"`
+	VerificationDone       int64                     `json:"verificationDone,omitempty"`
+	VerificationTotal      int64                     `json:"verificationTotal,omitempty"`
+	VerificationPct        float64                   `json:"verificationProgress,omitempty"`
+	Networks               []DownloadNetworkSnapshot `json:"networks"`
 }
 
 type DownloadStartOptions struct {
 	Filename        string
 	OutputDirectory string
+	ReplaceID       string
+	AllowDuplicate  bool
 }
 
 type downloadNetworkMeter struct {
@@ -127,6 +182,8 @@ type downloadTask struct {
 	target     string
 	etag       string
 	modified   string
+	replaceID  string
+	replaceTo  string
 	headers    http.Header
 	resumePath string
 	streaming  bool
@@ -134,27 +191,44 @@ type downloadTask struct {
 	cancel     context.CancelFunc
 	rangeCtx   context.Context
 
-	checkpointMu sync.Mutex
-	completed    []bool
-	nextChunk    atomic.Int64
-	downloaded   atomic.Int64
-	chunkSize    int64
-	networks     []*downloadNetworkMeter
+	checkpointMu  sync.Mutex
+	progressMu    sync.Mutex
+	rangeProgress map[int64]int64
+	completed     []bool
+	nextChunk     atomic.Int64
+	downloaded    atomic.Int64
+	chunkSize     int64
+	networks      []*downloadNetworkMeter
 
-	lastSample time.Time
-	lastBytes  int64
-	speedBps   int64
-	sha256     string
+	lastSample             time.Time
+	lastBytes              int64
+	speedBps               int64
+	sha256                 string
+	autoRetry              bool
+	addressRefreshRequired bool
+	retryAfter             time.Time
+	retryCount             int
+	restartedFromStart     bool
+	verificationCancel     context.CancelFunc
+	verificationDone       atomic.Int64
+	verificationTotal      atomic.Int64
+	verificationStatus     string
 }
 
 type DownloadManager struct {
-	mu        sync.RWMutex
-	tasks     map[string]*downloadTask
-	reserved  map[string]struct{}
-	outputDir string
-	resumeDir string
-	wg        sync.WaitGroup
-	closed    bool
+	mu                     sync.RWMutex
+	tasks                  map[string]*downloadTask
+	reserved               map[string]struct{}
+	createLocks            transferCreationLocks
+	sharedCreateLocks      *transferCreationLocks
+	crossTorrentDuplicates func(string, string, string) []TorrentSnapshot
+	outputDir              string
+	resumeDir              string
+	wg                     sync.WaitGroup
+	closed                 bool
+	retryStarted           bool
+	retryCancel            context.CancelFunc
+	verificationActive     bool
 }
 
 func NewDownloadManager(outputDir string) *DownloadManager {
@@ -173,7 +247,69 @@ func NewDownloadManager(outputDir string) *DownloadManager {
 	if err := manager.restore(); err != nil {
 		log.Printf("[Downloads] Resume recovery encountered errors: %v", err)
 	}
+	for _, task := range manager.tasks {
+		task.mu.Lock()
+		autoRetry := task.autoRetry
+		task.mu.Unlock()
+		if autoRetry {
+			manager.startRetryLoop()
+			break
+		}
+	}
 	return manager
+}
+
+func (m *DownloadManager) startRetryLoop() {
+	m.mu.Lock()
+	if m.closed || m.retryStarted {
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.retryCancel = cancel
+	m.retryStarted = true
+	m.wg.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.wg.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				networks, err := ListDownloadNetworks()
+				if err != nil || len(networks) == 0 {
+					continue
+				}
+				m.retryFailedDownloads(ctx, networks, now)
+			}
+		}
+	}()
+}
+
+func (m *DownloadManager) retryFailedDownloads(ctx context.Context, networks []DownloadNetwork, now time.Time) {
+	m.mu.RLock()
+	tasks := make([]*downloadTask, 0, len(m.tasks))
+	for _, task := range m.tasks {
+		tasks = append(tasks, task)
+	}
+	m.mu.RUnlock()
+
+	for _, task := range tasks {
+		task.mu.Lock()
+		eligible := task.state == "failed" && task.autoRetry && !now.Before(task.retryAfter)
+		id := task.id
+		task.mu.Unlock()
+		if !eligible {
+			continue
+		}
+		if _, err := m.resumeWithNetworksMode(ctx, id, networks, true); err != nil {
+			log.Printf("[Downloads] Automatic retry for %s failed: %v", id, err)
+		}
+	}
 }
 
 func (m *DownloadManager) autoResumePaused(ctx context.Context) {
@@ -181,9 +317,9 @@ func (m *DownloadManager) autoResumePaused(ctx context.Context) {
 	ids := make([]string, 0, len(m.tasks))
 	for id, task := range m.tasks {
 		task.mu.Lock()
-		paused := task.state == "paused" || task.state == "failed"
+		autoRetry := task.state == "failed" && task.autoRetry
 		task.mu.Unlock()
-		if paused {
+		if autoRetry {
 			ids = append(ids, id)
 		}
 	}
@@ -193,11 +329,11 @@ func (m *DownloadManager) autoResumePaused(ctx context.Context) {
 	}
 	networks, err := ListDownloadNetworks()
 	if err != nil || len(networks) == 0 {
-		log.Printf("[Downloads] Paused downloads remain paused because no active network is available")
+		log.Printf("[Downloads] Automatic retries remain pending because no active network is available")
 		return
 	}
 	for _, id := range ids {
-		if _, err := m.resumeWithNetworks(ctx, id, networks); err != nil {
+		if _, err := m.resumeWithNetworksMode(ctx, id, networks, true); err != nil {
 			log.Printf("[Downloads] Could not auto-resume %s: %v", id, err)
 		}
 	}
@@ -326,8 +462,13 @@ func (m *DownloadManager) StartWithHeaders(ctx context.Context, rawURL string, i
 }
 
 func (m *DownloadManager) StartWithOptions(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string, options DownloadStartOptions) (DownloadSnapshot, error) {
+	return m.startWithOptions(ctx, rawURL, interfaceIndices, rawHeaders, options, false)
+}
+
+func (m *DownloadManager) startWithOptions(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string, options DownloadStartOptions, startPaused bool) (DownloadSnapshot, error) {
 	m.mu.RLock()
 	closed := m.closed
+	defaultDirectory := m.outputDir
 	m.mu.RUnlock()
 	if closed {
 		return DownloadSnapshot{}, errors.New("download manager is closed")
@@ -335,6 +476,20 @@ func (m *DownloadManager) StartWithOptions(ctx context.Context, rawURL string, i
 	parsed, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return DownloadSnapshot{}, errors.New("enter a valid HTTP or HTTPS download URL")
+	}
+	options, err = normalizeDownloadStartOptions(options, defaultDirectory)
+	if err != nil {
+		return DownloadSnapshot{}, err
+	}
+	if !options.AllowDuplicate {
+		filename := options.Filename
+		if filename == "" {
+			filename = safeDownloadFilename(parsed)
+		}
+		matches := m.FindDuplicates(parsed.String(), filename, options.ReplaceID)
+		if len(matches) > 0 {
+			return DownloadSnapshot{}, &duplicateTransferConflict{matches: matches}
+		}
 	}
 	if len(interfaceIndices) < 1 {
 		return DownloadSnapshot{}, errors.New("select at least one active network")
@@ -370,7 +525,7 @@ func (m *DownloadManager) StartWithOptions(ctx context.Context, rawURL string, i
 	if len(wanted) != 0 {
 		return DownloadSnapshot{}, errors.New("one or more selected networks are no longer active")
 	}
-	return m.startWithNetworksAndHeadersAndOptions(ctx, parsed, selected, headers, options)
+	return m.startWithNetworksAndHeadersAndOptionsMode(ctx, parsed, selected, headers, options, startPaused)
 }
 
 func (m *DownloadManager) StartPaused(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string) (DownloadSnapshot, error) {
@@ -378,19 +533,7 @@ func (m *DownloadManager) StartPaused(ctx context.Context, rawURL string, interf
 }
 
 func (m *DownloadManager) StartPausedWithOptions(ctx context.Context, rawURL string, interfaceIndices []int, rawHeaders map[string]string, options DownloadStartOptions) (DownloadSnapshot, error) {
-	snapshot, err := m.StartWithOptions(ctx, rawURL, interfaceIndices, rawHeaders, options)
-	if err != nil {
-		return snapshot, err
-	}
-	if err := m.Cancel(snapshot.ID); err != nil {
-		return DownloadSnapshot{}, err
-	}
-	for _, task := range m.List() {
-		if task.ID == snapshot.ID {
-			return task, nil
-		}
-	}
-	return snapshot, nil
+	return m.startWithOptions(ctx, rawURL, interfaceIndices, rawHeaders, options, true)
 }
 
 func (m *DownloadManager) startWithNetworks(ctx context.Context, target *url.URL, networks []DownloadNetwork) (DownloadSnapshot, error) {
@@ -402,6 +545,10 @@ func (m *DownloadManager) startWithNetworksAndHeaders(ctx context.Context, targe
 }
 
 func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Context, target *url.URL, networks []DownloadNetwork, headers http.Header, options DownloadStartOptions) (DownloadSnapshot, error) {
+	return m.startWithNetworksAndHeadersAndOptionsMode(ctx, target, networks, headers, options, false)
+}
+
+func (m *DownloadManager) startWithNetworksAndHeadersAndOptionsMode(ctx context.Context, target *url.URL, networks []DownloadNetwork, headers http.Header, options DownloadStartOptions, startPaused bool) (DownloadSnapshot, error) {
 	var err error
 	options, err = normalizeDownloadStartOptions(options, m.outputDir)
 	if err != nil {
@@ -440,7 +587,7 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Cont
 	}
 	if len(rangedNetworks) == 0 {
 		if len(streamNetworks) > 0 {
-			return m.startSingleAdapterFallback(target, streamNetworks[0].network, headers, streamNetworks[0].probe, options)
+			return m.startSingleAdapterFallback(target, streamNetworks[0].network, headers, streamNetworks[0].probe, options, startPaused)
 		}
 		if len(probeErrors) == 0 {
 			return DownloadSnapshot{}, errors.New("no selected adapter supports a usable HTTP download response")
@@ -483,7 +630,7 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Cont
 	if err != nil {
 		return DownloadSnapshot{}, fmt.Errorf("create download ID: %w", err)
 	}
-	finalPath, err := m.reserveOutputPath(options.OutputDirectory, filename)
+	finalPath, replaceTo, err := m.reserveStartPath(options.OutputDirectory, filename, id, options.ReplaceID)
 	if err != nil {
 		return DownloadSnapshot{}, err
 	}
@@ -502,11 +649,15 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Cont
 
 	taskCtx, cancel := context.WithCancel(context.Background())
 	chunkSize := max(int64(1), min(int64(maxDownloadChunkSize), (size+int64(len(networks)*downloadWorkersPerNetwork)-1)/int64(len(networks)*downloadWorkersPerNetwork)))
+	state := "downloading"
+	if startPaused {
+		state = "paused"
+	}
 	task := &downloadTask{
 		id:         id,
 		name:       filename,
 		addedAt:    time.Now(),
-		state:      "downloading",
+		state:      state,
 		size:       size,
 		file:       file,
 		partPath:   partPath,
@@ -514,6 +665,8 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Cont
 		target:     target.String(),
 		etag:       etag,
 		modified:   lastModified,
+		replaceID:  options.ReplaceID,
+		replaceTo:  replaceTo,
 		headers:    headers.Clone(),
 		resumePath: filepath.Join(m.resumeDir, id+".json"),
 		ctx:        taskCtx,
@@ -527,30 +680,42 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptions(ctx context.Cont
 		task.networks[i] = &downloadNetworkMeter{network: network, lastSample: task.lastSample}
 	}
 
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		cancel()
-		_ = file.Close()
-		_ = os.Remove(partPath)
-		m.releaseOutputPath(finalPath)
-		return DownloadSnapshot{}, errors.New("download manager is closed")
-	}
-	if err := task.persistResumeState(); err != nil {
-		m.mu.Unlock()
+	err = withUniqueTransferCreate(
+		m.creationLocks(),
+		task.target,
+		task.name,
+		options.ReplaceID,
+		options.AllowDuplicate,
+		m.FindDuplicates,
+		func() error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.closed {
+				return errors.New("download manager is closed")
+			}
+			if err := task.persistResumeState(); err != nil {
+				return err
+			}
+			m.tasks[id] = task
+			if !startPaused {
+				m.wg.Add(1)
+			}
+			return nil
+		},
+	)
+	if err != nil {
 		cancel()
 		_ = file.Close()
 		_ = os.Remove(partPath)
 		m.releaseOutputPath(finalPath)
 		return DownloadSnapshot{}, err
 	}
-	m.tasks[id] = task
-	m.wg.Add(1)
-	m.mu.Unlock()
-	go func() {
-		defer m.wg.Done()
-		m.run(task, target)
-	}()
+	if !startPaused {
+		go func() {
+			defer m.wg.Done()
+			m.run(task, target)
+		}()
+	}
 	return task.snapshot(), nil
 }
 
@@ -565,6 +730,15 @@ func sameDownloadRepresentation(leftETag, leftModified, rightETag, rightModified
 		return leftModified == rightModified
 	}
 	return true
+}
+
+func canReuseDownloadProgress(oldURL, newURL, oldETag, oldModified, newETag, newModified string) bool {
+	return strongETagMatches(oldETag, newETag)
+}
+
+func strongETagMatches(left, right string) bool {
+	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
+	return left != "" && right != "" && !strings.HasPrefix(strings.ToUpper(left), "W/") && left == right
 }
 
 func probeRangedURL(ctx context.Context, target *url.URL, network DownloadNetwork, headers http.Header) (downloadProbe, error) {
@@ -607,7 +781,10 @@ func probeRangedURL(ctx context.Context, target *url.URL, network DownloadNetwor
 				lastModified: response.Header.Get("Last-Modified"),
 			}, errDownloadRangeUnsupported
 		}
-		return downloadProbe{}, fmt.Errorf("server did not honor byte ranges (HTTP %d)", response.StatusCode)
+		return downloadProbe{}, downloadHTTPError(
+			response.StatusCode,
+			fmt.Sprintf("server did not honor byte ranges (HTTP %d)", response.StatusCode),
+		)
 	}
 	size, err := parseContentRange(response.Header.Get("Content-Range"), 0, 0)
 	if err != nil {
@@ -892,6 +1069,7 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 						fail(err)
 						return
 					}
+					task.clearRangeProgress(chunk)
 				}
 
 			}(routeIndex)
@@ -949,13 +1127,20 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 		m.finish(task, "failed", fmt.Errorf("save completed download: %w", err))
 		return
 	}
+	if err := m.finalizeReplacement(task); err != nil {
+		m.finish(task, "failed", err)
+		return
+	}
 	task.mu.Lock()
 	task.file = nil
 	task.mu.Unlock()
 	m.finish(task, "completed", nil)
 }
 
-func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network DownloadNetwork, headers http.Header, probe downloadProbe, options DownloadStartOptions) (DownloadSnapshot, error) {
+func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network DownloadNetwork, headers http.Header, probe downloadProbe, options DownloadStartOptions, startPaused bool) (DownloadSnapshot, error) {
+	if startPaused && probe.size <= 0 {
+		return DownloadSnapshot{}, errors.New("this server does not report a file size, so the download cannot be queued for later")
+	}
 	if err := os.MkdirAll(options.OutputDirectory, 0755); err != nil {
 		return DownloadSnapshot{}, fmt.Errorf("create download folder: %w", err)
 	}
@@ -971,7 +1156,7 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 		filename = options.Filename
 	}
 	filename = sanitizeDownloadFilename(filename)
-	finalPath, err := m.reserveOutputPath(options.OutputDirectory, filename)
+	finalPath, replaceTo, err := m.reserveStartPath(options.OutputDirectory, filename, id, options.ReplaceID)
 	if err != nil {
 		return DownloadSnapshot{}, err
 	}
@@ -984,6 +1169,10 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 
 	taskCtx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
+	state := "downloading"
+	if startPaused {
+		state = "paused"
+	}
 	var resumePath string
 	if probe.size > 0 {
 		resumePath = filepath.Join(m.resumeDir, id+".json")
@@ -992,7 +1181,7 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 		id:         id,
 		name:       filename,
 		addedAt:    now,
-		state:      "downloading",
+		state:      state,
 		size:       probe.size,
 		file:       file,
 		partPath:   partPath,
@@ -1000,6 +1189,8 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 		target:     target.String(),
 		etag:       probe.etag,
 		modified:   probe.lastModified,
+		replaceID:  options.ReplaceID,
+		replaceTo:  replaceTo,
 		headers:    headers.Clone(),
 		resumePath: resumePath,
 		ctx:        taskCtx,
@@ -1042,12 +1233,16 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 		}
 	}
 	m.tasks[id] = task
-	m.wg.Add(1)
+	if !startPaused {
+		m.wg.Add(1)
+	}
 	m.mu.Unlock()
-	go func() {
-		defer m.wg.Done()
-		m.run(task, target)
-	}()
+	if !startPaused {
+		go func() {
+			defer m.wg.Done()
+			m.run(task, target)
+		}()
+	}
 	return task.snapshot(), nil
 }
 
@@ -1081,14 +1276,17 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 		}
 	}()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		m.finish(task, "failed", fmt.Errorf("server rejected the single-adapter download (HTTP %d)", response.StatusCode))
+		m.finish(task, "failed", downloadHTTPError(
+			response.StatusCode,
+			fmt.Sprintf("server rejected the single-adapter download (HTTP %d)", response.StatusCode),
+		))
 		return
 	}
 	expectedSize := response.ContentLength
 	task.mu.Lock()
 	if task.size > 0 && expectedSize >= 0 && task.size != expectedSize {
 		task.mu.Unlock()
-		m.finish(task, "failed", errors.New("server changed the file size after the download probe"))
+		m.finish(task, "failed", changedDownloadRepresentationError("server changed the file size after the download probe"))
 		return
 	}
 	if expectedSize < 0 {
@@ -1170,6 +1368,10 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 		m.finish(task, "failed", fmt.Errorf("save completed download: %w", err))
 		return
 	}
+	if err := m.finalizeReplacement(task); err != nil {
+		m.finish(task, "failed", err)
+		return
+	}
 	m.finish(task, "completed", nil)
 }
 
@@ -1196,16 +1398,19 @@ func (m *DownloadManager) recoverDownloadWithStream(task *downloadTask, target *
 		}
 	}()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("server rejected the single-adapter recovery stream (HTTP %d)", response.StatusCode)
+		return downloadHTTPError(
+			response.StatusCode,
+			fmt.Sprintf("server rejected the single-adapter recovery stream (HTTP %d)", response.StatusCode),
+		)
 	}
 	if response.ContentLength >= 0 && response.ContentLength != task.size {
-		return errors.New("server changed the file size during the download")
+		return changedDownloadRepresentationError("server changed the file size during the download")
 	}
 	if task.etag != "" && response.Header.Get("ETag") != "" && task.etag != response.Header.Get("ETag") {
-		return errors.New("server changed the file ETag during the download")
+		return changedDownloadRepresentationError("server changed the file ETag during the download")
 	}
 	if task.modified != "" && response.Header.Get("Last-Modified") != "" && task.modified != response.Header.Get("Last-Modified") {
-		return errors.New("server changed the file timestamp during the download")
+		return changedDownloadRepresentationError("server changed the file timestamp during the download")
 	}
 	writer := &downloadRecoveryWriter{file: task.file, task: task, meter: network}
 	written, err := io.Copy(writer, response.Body)
@@ -1305,27 +1510,41 @@ func (task *downloadTask) fetchRange(client *http.Client, target *url.URL, meter
 		if response.StatusCode == http.StatusRequestedRangeNotSatisfiable || response.StatusCode == http.StatusOK {
 			return errDownloadRangeUnsupported
 		}
-		return fmt.Errorf("server stopped honoring byte ranges (HTTP %d)", response.StatusCode)
+		return downloadHTTPError(
+			response.StatusCode,
+			fmt.Sprintf("server stopped honoring byte ranges (HTTP %d)", response.StatusCode),
+		)
 	}
 	if task.etag != "" && response.Header.Get("ETag") != "" && task.etag != response.Header.Get("ETag") {
-		return errors.New("server changed the file ETag during the download")
+		return changedDownloadRepresentationError("server changed the file ETag during the download")
 	}
 	if task.modified != "" && response.Header.Get("Last-Modified") != "" && task.modified != response.Header.Get("Last-Modified") {
-		return errors.New("server changed the file timestamp during the download")
+		return changedDownloadRepresentationError("server changed the file timestamp during the download")
 	}
 	total, err := parseContentRange(response.Header.Get("Content-Range"), start, end)
 	if err != nil {
 		return err
 	}
 	if total != task.size {
-		return errors.New("server changed the file size during the download")
+		return changedDownloadRepresentationError("server changed the file size during the download")
 	}
 
 	expected := end - start + 1
 	if response.ContentLength >= 0 && response.ContentLength != expected {
 		return fmt.Errorf("server returned %d bytes for a %d-byte range", response.ContentLength, expected)
 	}
-	writer := &downloadChunkWriter{file: task.file, offset: start, task: task, meter: meter}
+	chunk := int64(0)
+	if task.chunkSize > 0 {
+		chunk = start / task.chunkSize
+	}
+	writer := &downloadChunkWriter{
+		file:   task.file,
+		offset: start,
+		start:  start,
+		chunk:  chunk,
+		task:   task,
+		meter:  meter,
+	}
 	written, err := io.CopyN(writer, response.Body, expected)
 	if err != nil {
 		return fmt.Errorf("read range: %w", err)
@@ -1399,9 +1618,26 @@ func isRetryableDownloadRangeError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "timeout")
 }
 
+func isRetryableDownloadFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errDownloadReadIdle) {
+		return true
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) {
+		return true
+	}
+	var urlErr *url.Error
+	return errors.As(err, &urlErr)
+}
+
 type downloadChunkWriter struct {
 	file   *os.File
 	offset int64
+	start  int64
+	chunk  int64
 	task   *downloadTask
 	meter  *downloadNetworkMeter
 }
@@ -1409,9 +1645,28 @@ type downloadChunkWriter struct {
 func (w *downloadChunkWriter) Write(data []byte) (int, error) {
 	n, err := w.file.WriteAt(data, w.offset)
 	w.offset += int64(n)
-	w.task.downloaded.Add(int64(n))
+	w.task.updateRangeProgress(w.chunk, w.offset-w.start)
 	w.meter.bytes.Add(int64(n))
 	return n, err
+}
+
+func (task *downloadTask) updateRangeProgress(chunk, bytes int64) {
+	task.progressMu.Lock()
+	if task.rangeProgress == nil {
+		task.rangeProgress = make(map[int64]int64)
+	}
+	previous := task.rangeProgress[chunk]
+	if bytes > previous {
+		task.rangeProgress[chunk] = bytes
+		task.downloaded.Add(bytes - previous)
+	}
+	task.progressMu.Unlock()
+}
+
+func (task *downloadTask) clearRangeProgress(chunk int64) {
+	task.progressMu.Lock()
+	delete(task.rangeProgress, chunk)
+	task.progressMu.Unlock()
 }
 
 func parseContentRange(value string, wantStart, wantEnd int64) (int64, error) {
@@ -1534,6 +1789,83 @@ func (m *DownloadManager) releaseOutputPath(path string) {
 	m.mu.Unlock()
 }
 
+func (m *DownloadManager) reserveStartPath(directory, filename, id, replaceID string) (string, string, error) {
+	if replaceID == "" {
+		path, err := m.reserveOutputPath(directory, filename)
+		return path, "", err
+	}
+
+	m.mu.RLock()
+	existing := m.tasks[replaceID]
+	m.mu.RUnlock()
+	if existing == nil {
+		return "", "", errors.New("the download selected for replacement no longer exists")
+	}
+	existing.mu.Lock()
+	if existing.state != "completed" || existing.name != filename || filepath.Clean(filepath.Dir(existing.final)) != filepath.Clean(directory) {
+		existing.mu.Unlock()
+		return "", "", errors.New("only a completed download with the same name and folder can be overwritten")
+	}
+	target := existing.final
+	existing.mu.Unlock()
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", "", fmt.Errorf("inspect the existing file before replacing it: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", "", errors.New("the existing download is not a regular file")
+	}
+	stagingName := ".splixo-" + id + ".replacement"
+	stagingPath, err := m.reserveOutputPath(directory, stagingName)
+	if err != nil {
+		return "", "", err
+	}
+	return stagingPath, target, nil
+}
+
+func (m *DownloadManager) finalizeReplacement(task *downloadTask) error {
+	task.mu.Lock()
+	target, oldID, stagingPath := task.replaceTo, task.replaceID, task.final
+	task.mu.Unlock()
+	if target == "" {
+		return nil
+	}
+
+	backupPath := target + ".splixo-" + task.id + ".backup"
+	hadOriginal := false
+	if err := os.Rename(target, backupPath); err == nil {
+		hadOriginal = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("preserve the existing file before replacement: %w", err)
+	}
+	if err := os.Rename(stagingPath, target); err != nil {
+		if hadOriginal {
+			if restoreErr := os.Rename(backupPath, target); restoreErr != nil {
+				return errors.Join(fmt.Errorf("install replacement file: %w", err), fmt.Errorf("restore original file: %w", restoreErr))
+			}
+		}
+		return fmt.Errorf("install replacement file: %w", err)
+	}
+	if hadOriginal {
+		if err := os.Remove(backupPath); err != nil {
+			log.Printf("[Downloads] Replacement completed, but could not remove backup %q: %v", backupPath, err)
+		}
+	}
+
+	m.mu.Lock()
+	delete(m.tasks, oldID)
+	delete(m.reserved, stagingPath)
+	delete(m.reserved, target)
+	m.reserved[target] = struct{}{}
+	task.mu.Lock()
+	task.final = target
+	task.replaceTo = ""
+	task.replaceID = ""
+	task.mu.Unlock()
+	m.mu.Unlock()
+	return nil
+}
+
 func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	task.cancel()
 	if task.file != nil {
@@ -1556,10 +1888,28 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	}
 	task.mu.Lock()
 	task.state = state
+	task.autoRetry = state == "failed" && isRetryableDownloadFailure(err)
+	task.addressRefreshRequired = state == "failed" && !task.autoRetry && downloadNeedsAddressRefresh(err)
+	autoRetry := task.autoRetry
+	if task.autoRetry {
+		task.retryCount++
+		task.retryAfter = time.Now().Add(time.Second * time.Duration(1<<min(task.retryCount, 6)))
+	} else {
+		task.retryAfter = time.Time{}
+		task.retryCount = 0
+	}
 	if err != nil {
 		task.err = userFacingDownloadError(err)
 	}
 	task.mu.Unlock()
+	if state != "completed" && task.resumePath != "" {
+		if persistErr := task.persistResumeState(); persistErr != nil {
+			log.Printf("[Downloads] Could not save recovery state for %q: %v", task.name, persistErr)
+		}
+	}
+	if autoRetry {
+		m.startRetryLoop()
+	}
 }
 
 func (m *DownloadManager) List() []DownloadSnapshot {
@@ -1578,12 +1928,23 @@ func (m *DownloadManager) List() []DownloadSnapshot {
 	return snapshots
 }
 
-func (m *DownloadManager) FindDuplicates(rawURL, filename string, size int64) []DownloadSnapshot {
-	source := normalizedDownloadURL(rawURL)
-	if source == "" {
+func (m *DownloadManager) FindDuplicates(rawURL, filename, excludeID string) []DownloadSnapshot {
+	duplicates := m.findLocalDuplicates(rawURL, filename, excludeID)
+	if m.crossTorrentDuplicates != nil {
+		for _, snapshot := range m.crossTorrentDuplicates(rawURL, filename, excludeID) {
+			duplicates = append(duplicates, downloadSnapshotFromTorrent(snapshot))
+		}
+	}
+	sort.Slice(duplicates, func(i, j int) bool {
+		return duplicates[i].AddedAt.After(duplicates[j].AddedAt)
+	})
+	return duplicates
+}
+
+func (m *DownloadManager) findLocalDuplicates(rawURL, filename, excludeID string) []DownloadSnapshot {
+	if normalizedTransferSource(rawURL) == "" && normalizedTransferFilename(filename) == "" {
 		return nil
 	}
-	filename = sanitizeDownloadFilename(filename)
 
 	m.mu.RLock()
 	tasks := make([]*downloadTask, 0, len(m.tasks))
@@ -1595,9 +1956,12 @@ func (m *DownloadManager) FindDuplicates(rawURL, filename string, size int64) []
 	var duplicates []DownloadSnapshot
 	for _, task := range tasks {
 		snapshot := task.snapshot()
-		sameSource := normalizedDownloadURL(snapshot.Source) == source
-		sameFile := size > 0 && snapshot.Size == size && strings.EqualFold(snapshot.Name, filename)
-		if sameSource || sameFile {
+		if snapshot.ID != excludeID {
+			reason := transferIdentityMatch(rawURL, filename, snapshot.Source, snapshot.Name)
+			if reason == "" {
+				continue
+			}
+			snapshot.MatchReason = reason
 			duplicates = append(duplicates, snapshot)
 		}
 	}
@@ -1607,16 +1971,11 @@ func (m *DownloadManager) FindDuplicates(rawURL, filename string, size int64) []
 	return duplicates
 }
 
-func normalizedDownloadURL(rawURL string) string {
-	target, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !target.IsAbs() || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
-		return ""
+func (m *DownloadManager) creationLocks() *transferCreationLocks {
+	if m.sharedCreateLocks != nil {
+		return m.sharedCreateLocks
 	}
-	target.Fragment = ""
-	target.RawFragment = ""
-	target.Scheme = strings.ToLower(target.Scheme)
-	target.Host = strings.ToLower(target.Host)
-	return target.String()
+	return &m.createLocks
 }
 
 func (m *DownloadManager) Cancel(id string) error {
@@ -1628,6 +1987,12 @@ func (m *DownloadManager) Cancel(id string) error {
 	}
 	task.mu.Lock()
 	if task.state != "downloading" {
+		if task.state == "verifying" && task.verificationCancel != nil {
+			task.err = "Cancelling address verification..."
+			task.verificationCancel()
+			task.mu.Unlock()
+			return nil
+		}
 		state := task.state
 		task.mu.Unlock()
 		return fmt.Errorf("download is %s and cannot be cancelled", state)
@@ -1647,64 +2012,45 @@ func (m *DownloadManager) Resume(ctx context.Context, id string, interfaceIndice
 }
 
 func (m *DownloadManager) RefreshAddress(ctx context.Context, id, rawURL string, interfaceIndices []int) (DownloadSnapshot, error) {
+	return m.RefreshAddressWithHeaders(ctx, id, rawURL, interfaceIndices, nil)
+}
+
+func (m *DownloadManager) RefreshAddressWithHeaders(ctx context.Context, id, rawURL string, interfaceIndices []int, rawHeaders map[string]string) (DownloadSnapshot, error) {
 	target, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 		return DownloadSnapshot{}, errors.New("enter a valid HTTP or HTTPS download URL")
+	}
+	var replacementHeaders http.Header
+	if rawHeaders != nil {
+		replacementHeaders, err = validateDownloadHeaders(rawHeaders)
+		if err != nil {
+			return DownloadSnapshot{}, err
+		}
 	}
 	networks, err := resolveDownloadNetworks(interfaceIndices)
 	if err != nil {
 		return DownloadSnapshot{}, err
 	}
-	m.mu.RLock()
-	task := m.tasks[id]
-	closed := m.closed
-	m.mu.RUnlock()
-	if closed {
-		return DownloadSnapshot{}, errors.New("download manager is closed")
-	}
-	if task == nil {
-		return DownloadSnapshot{}, errors.New("download not found")
-	}
-	task.mu.Lock()
-	if task.state != "paused" && task.state != "failed" {
-		state := task.state
-		task.mu.Unlock()
-		return DownloadSnapshot{}, fmt.Errorf("download is %s; pause it before refreshing its address", state)
-	}
-	oldTarget, oldETag, oldModified := task.target, task.etag, task.modified
-	headers := task.headers.Clone()
-	size := task.size
-	task.mu.Unlock()
-
-	probe, err := probeRangedURL(ctx, target, networks[0], headers)
-	if err != nil {
-		return DownloadSnapshot{}, fmt.Errorf("check refreshed address: %w", err)
-	}
-	if probe.size != size || !sameDownloadRepresentation(oldETag, oldModified, probe.etag, probe.lastModified) {
-		return DownloadSnapshot{}, errors.New("the refreshed address does not match the paused download")
-	}
-
-	task.mu.Lock()
-	if task.state != "paused" && task.state != "failed" {
-		state := task.state
-		task.mu.Unlock()
-		return DownloadSnapshot{}, fmt.Errorf("download changed to %s while refreshing its address", state)
-	}
-	task.target = target.String()
-	task.etag = probe.etag
-	task.modified = probe.lastModified
-	task.err = ""
-	task.mu.Unlock()
-	if err := task.persistResumeState(); err != nil {
+	headers := replacementHeaders
+	if rawHeaders == nil {
+		m.mu.RLock()
+		task := m.tasks[id]
+		m.mu.RUnlock()
+		if task == nil {
+			return DownloadSnapshot{}, errors.New("download not found")
+		}
 		task.mu.Lock()
-		task.target, task.etag, task.modified = oldTarget, oldETag, oldModified
+		headers = task.headers.Clone()
 		task.mu.Unlock()
-		return DownloadSnapshot{}, err
 	}
-	return m.resumeWithNetworks(ctx, id, networks)
+	return m.startAddressRefresh(id, target, networks, headers)
 }
 
 func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, networks []DownloadNetwork) (DownloadSnapshot, error) {
+	return m.resumeWithNetworksMode(ctx, id, networks, false)
+}
+
+func (m *DownloadManager) resumeWithNetworksMode(ctx context.Context, id string, networks []DownloadNetwork, automatic bool) (DownloadSnapshot, error) {
 	m.mu.RLock()
 	task := m.tasks[id]
 	closed := m.closed
@@ -1731,14 +2077,34 @@ func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, net
 	}
 	task.state = "resuming"
 	task.err = ""
+	task.addressRefreshRequired = false
+	if !automatic {
+		task.autoRetry = false
+		task.retryAfter = time.Time{}
+		task.retryCount = 0
+	}
 	targetString := task.target
 	task.mu.Unlock()
 
 	failResume := func(err error) (DownloadSnapshot, error) {
 		task.mu.Lock()
 		task.state = "paused"
+		if automatic && task.autoRetry && isRetryableDownloadFailure(err) {
+			task.state = "failed"
+			task.retryCount++
+			task.retryAfter = time.Now().Add(time.Second * time.Duration(1<<min(task.retryCount, 6)))
+		} else {
+			task.autoRetry = false
+			task.retryAfter = time.Time{}
+		}
+		task.addressRefreshRequired = !task.autoRetry && downloadNeedsAddressRefresh(err)
 		task.err = userFacingDownloadError(err)
 		task.mu.Unlock()
+		if task.resumePath != "" {
+			if persistErr := task.persistResumeState(); persistErr != nil {
+				log.Printf("[Downloads] Could not save retry state for %q: %v", task.name, persistErr)
+			}
+		}
 		return DownloadSnapshot{}, err
 	}
 	target, err := url.ParseRequestURI(targetString)
@@ -1751,17 +2117,21 @@ func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, net
 	var rangedNetworks []DownloadNetwork
 	var streamNetworks []DownloadNetwork
 	var probeErrors []error
+	representationChanged := false
 	for _, result := range probeDownloadNetworks(ctx, target, networks, task.headers) {
+		if result.err != nil && !errors.Is(result.err, errDownloadRangeUnsupported) {
+			probeErrors = append(probeErrors, fmt.Errorf("%s cannot resume this download: %w", result.network.Name, result.err))
+			continue
+		}
 		if result.probe.size != task.size ||
 			!sameDownloadRepresentation(task.etag, task.modified, result.probe.etag, result.probe.lastModified) {
+			representationChanged = true
 			continue
 		}
 		if result.err == nil {
 			rangedNetworks = append(rangedNetworks, result.network)
-		} else if errors.Is(result.err, errDownloadRangeUnsupported) {
-			streamNetworks = append(streamNetworks, result.network)
 		} else {
-			probeErrors = append(probeErrors, fmt.Errorf("%s cannot resume this download: %w", result.network.Name, result.err))
+			streamNetworks = append(streamNetworks, result.network)
 		}
 	}
 	selectedNetworks := rangedNetworks
@@ -1774,10 +2144,13 @@ func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, net
 		selectedNetworks = streamNetworks[:1]
 	}
 	if len(selectedNetworks) == 0 {
-		if len(probeErrors) == 0 {
-			return failResume(errors.New("the server file changed since this download was paused"))
+		if len(probeErrors) > 0 {
+			return failResume(fmt.Errorf("no selected adapter can resume this download: %w", errors.Join(probeErrors...)))
 		}
-		return failResume(fmt.Errorf("no selected adapter can resume this download: %w", errors.Join(probeErrors...)))
+		if representationChanged {
+			return failResume(changedDownloadRepresentationError("the server file changed since this download was paused"))
+		}
+		return failResume(errors.New("no selected adapter can resume this download"))
 	}
 
 	task.mu.Lock()
@@ -1801,10 +2174,26 @@ func (m *DownloadManager) resumeWithNetworks(ctx context.Context, id string, net
 		task.networks[index] = &downloadNetworkMeter{network: network, lastSample: now}
 	}
 	task.nextChunk.Store(0)
+	task.progressMu.Lock()
+	task.rangeProgress = make(map[int64]int64)
+	task.progressMu.Unlock()
+	if !task.streaming {
+		var completedBytes int64
+		for index, complete := range task.completed {
+			if complete {
+				completedBytes += task.chunkLength(int64(index))
+			}
+		}
+		task.downloaded.Store(completedBytes)
+	}
 	task.lastSample = now
 	task.lastBytes = task.downloaded.Load()
 	task.ctx, task.cancel = context.WithCancel(context.Background())
 	task.state = "downloading"
+	if !automatic {
+		task.retryCount = 0
+		task.retryAfter = time.Time{}
+	}
 	task.mu.Unlock()
 	if task.streaming && task.resumePath != "" {
 		if err := task.persistResumeState(); err != nil {
@@ -1869,7 +2258,7 @@ func (m *DownloadManager) Discard(id string, deleteFiles ...bool) error {
 		return errors.New("download not found")
 	}
 	task.mu.Lock()
-	if task.state == "downloading" || task.state == "cancelling" || task.state == "resuming" {
+	if task.state == "downloading" || task.state == "cancelling" || task.state == "resuming" || task.state == "verifying" {
 		state := task.state
 		task.mu.Unlock()
 		m.mu.Unlock()
@@ -1912,6 +2301,9 @@ func (m *DownloadManager) Close() error {
 		return nil
 	}
 	m.closed = true
+	if m.retryCancel != nil {
+		m.retryCancel()
+	}
 	tasks := make([]*downloadTask, 0, len(m.tasks))
 	for _, task := range m.tasks {
 		tasks = append(tasks, task)
@@ -1921,6 +2313,8 @@ func (m *DownloadManager) Close() error {
 		if task.state == "downloading" || task.state == "resuming" {
 			task.state = "cancelling"
 			task.cancel()
+		} else if task.state == "verifying" && task.verificationCancel != nil {
+			task.verificationCancel()
 		}
 		task.mu.Unlock()
 	}
@@ -1948,31 +2342,49 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 	defer task.mu.Unlock()
 	now := time.Now()
 	downloaded := task.downloaded.Load()
+	if task.size > 0 {
+		downloaded = max(0, min(downloaded, task.size))
+	}
 	if elapsed := now.Sub(task.lastSample); elapsed > 0 {
 		task.speedBps = int64(float64(downloaded-task.lastBytes) / elapsed.Seconds())
 		task.lastBytes = downloaded
 		task.lastSample = now
 	}
-	if task.state == "completed" || task.state == "failed" || task.state == "paused" {
+	if task.state == "completed" || task.state == "failed" || task.state == "paused" || task.state == "verifying" {
 		task.speedBps = 0
 	}
 	snapshot := DownloadSnapshot{
-		ID:         task.id,
-		Name:       task.name,
-		AddedAt:    task.addedAt,
-		State:      task.state,
-		Source:     task.target,
-		Location:   task.final,
-		Size:       task.size,
-		Downloaded: downloaded,
-		SpeedBps:   task.speedBps,
-		Error:      task.err,
-		CanResume:  (task.state == "paused" || task.state == "failed") && task.resumePath != "",
-		SHA256:     task.sha256,
-		Networks:   make([]DownloadNetworkSnapshot, 0, len(task.networks)),
+		Kind:                   "download",
+		ID:                     task.id,
+		Name:                   task.name,
+		AddedAt:                task.addedAt,
+		State:                  task.state,
+		Source:                 task.target,
+		Location:               task.final,
+		Size:                   task.size,
+		Downloaded:             downloaded,
+		SpeedBps:               task.speedBps,
+		Error:                  task.err,
+		CanResume:              (task.state == "paused" || task.state == "failed") && task.resumePath != "",
+		AutoRetry:              task.autoRetry,
+		AddressRefreshRequired: task.addressRefreshRequired,
+		SHA256:                 task.sha256,
+		RestartedFromStart:     task.restartedFromStart,
+		VerificationDone:       task.verificationDone.Load(),
+		VerificationTotal:      task.verificationTotal.Load(),
+		Networks:               make([]DownloadNetworkSnapshot, 0, len(task.networks)),
+	}
+	if task.state == "verifying" {
+		snapshot.VerificationStatus = task.verificationStatus
+		if task.verificationTotal.Load() > 0 {
+			snapshot.VerificationPct = min(100, float64(task.verificationDone.Load())*100/float64(task.verificationTotal.Load()))
+		}
+	}
+	if task.replaceTo != "" {
+		snapshot.Location = task.replaceTo
 	}
 	if task.size > 0 {
-		snapshot.Progress = float64(downloaded) * 100 / float64(task.size)
+		snapshot.Progress = max(0, min(100, float64(downloaded)*100/float64(task.size)))
 	}
 	for _, meter := range task.networks {
 		current := meter.bytes.Load()

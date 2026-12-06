@@ -27,7 +27,7 @@ func cleanupStaleLocalRouterRoutes() error {
 	return cleanupStaleLocalRouterIPv6Routes()
 }
 
-func CleanupStaleLocalRouterRoutes() error {
+func CleanupStaleLocalRouterRoutes() (retErr error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("administrator permission is required to clean up local-router routes")
 	}
@@ -37,13 +37,19 @@ func CleanupStaleLocalRouterRoutes() error {
 	}
 	mutex, err := windows.CreateMutex(nil, false, mutexName)
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		_ = windows.CloseHandle(mutex)
+		if closeErr := windows.CloseHandle(mutex); closeErr != nil {
+			return fmt.Errorf("release existing local-router mutex: %w", closeErr)
+		}
 		return errors.New("the local router is active; stop it before cleaning up its routes")
 	}
 	if err != nil {
 		return fmt.Errorf("reserve local-router instance: %w", err)
 	}
-	defer windows.CloseHandle(mutex)
+	defer func() {
+		if closeErr := windows.CloseHandle(mutex); closeErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("release local-router mutex: %w", closeErr))
+		}
+	}()
 	return cleanupStaleLocalRouterRoutes()
 }
 
@@ -158,7 +164,8 @@ func newLocalRouterIPv6Route(ifIndex uint32, prefix string) (windows.MibIpForwar
 	}
 
 	var route windows.MibIpForwardRow2
-	initializeIPForwardEntry.Call(uintptr(unsafe.Pointer(&route)))
+	// InitializeIpForwardEntry initializes the row in place and has no status return.
+	_, _, _ = initializeIPForwardEntry.Call(uintptr(unsafe.Pointer(&route)))
 	route.InterfaceIndex = ifIndex
 	route.DestinationPrefix = windows.IpAddressPrefix{
 		Prefix:       rawSockaddrInet6(parsed.Masked().Addr()),

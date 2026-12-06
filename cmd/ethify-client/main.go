@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version = "1.2.0"
+	version = "1.3.0"
 )
 
 func main() {
@@ -278,11 +278,16 @@ func toggleExistingLocalRouter(serviceURL string, httpClient *http.Client) (bool
 		return false, fmt.Errorf("create Master Router toggle request: %w", err)
 	}
 	toggleRequest.Header.Set("Content-Type", "application/json")
+	toggleRequest.Header.Set("X-Splixo-Request", "1")
 	toggleResponse, err := httpClient.Do(toggleRequest)
 	if err != nil {
 		return false, fmt.Errorf("change Master Router state: %w", err)
 	}
-	defer toggleResponse.Body.Close()
+	defer func() {
+		if err := toggleResponse.Body.Close(); err != nil {
+			log.Printf("close Master Router toggle response: %v", err)
+		}
+	}()
 	if toggleResponse.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("change Master Router state: %s", toggleResponse.Status)
 	}

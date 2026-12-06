@@ -124,7 +124,7 @@ func (m *SystemProxyManager) Disable() error {
 			return fmt.Errorf("read current Windows proxy settings: %w", readErr)
 		}
 		if isEthifiSystemProxy(current) {
-			return errors.New("Splixo does not own this Windows proxy setting and will not overwrite it")
+			return errors.New("this Windows proxy setting is not managed by Splixo and will not be overwritten")
 		}
 		return nil
 	} else if err != nil {

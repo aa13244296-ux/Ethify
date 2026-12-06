@@ -84,6 +84,20 @@ jobs:
           go-version: 'stable'
           cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui_source/package-lock.json
+
+      - name: Build embedded frontend
+        working-directory: ui_source
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
@@ -128,57 +142,6 @@ jobs:
           path: release-artifacts/*
           if-no-files-found: error
 
-  build-macos-releases:
-    name: 🍎 Build macOS ${{ matrix.arch }} Release
-    needs: detect
-    if: needs.detect.outputs.should_release == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-          - runner: macos-15-intel
-            arch: amd64
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-    steps:
-      - name: 📥 Checkout release tag
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.detect.outputs.tag }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: 🐹 Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: 'stable'
-          cache: true
-
-      - name: 🔨 Build and package macOS app
-        env:
-          VERSION: ${{ needs.detect.outputs.version }}
-          TAG: ${{ needs.detect.outputs.tag }}
-          GOARCH: ${{ matrix.arch }}
-        run: |
-          mkdir -p dist "pack-darwin-${GOARCH}" release-artifacts
-          GOOS=darwin go build -ldflags="-s -w -X main.version=${VERSION}" -o "dist/ethify-client-darwin-${GOARCH}" ./cmd/ethify-client
-          sh scripts/create-macos-app.sh "dist/ethify-client-darwin-${GOARCH}" "pack-darwin-${GOARCH}" "$VERSION"
-          cp "dist/ethify-client-darwin-${GOARCH}" "pack-darwin-${GOARCH}/ethify-client"
-          chmod +x "pack-darwin-${GOARCH}/ethify-client"
-          cp -r configs "pack-darwin-${GOARCH}/"
-          cp README.md LICENSE "pack-darwin-${GOARCH}/"
-          tar -czf "release-artifacts/splixo-${TAG}-darwin-${GOARCH}.tar.gz" -C "pack-darwin-${GOARCH}" .
-
-      - name: Upload macOS release asset
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-assets-darwin-${{ matrix.arch }}
-          path: release-artifacts/*
-          if-no-files-found: error
-
   build-windows-installer:
     name: 🪟 Build Windows Setup Installer
     needs: detect
@@ -199,6 +162,24 @@ jobs:
           go-version: 'stable'
           cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui_source/package-lock.json
+
+      - name: Build embedded frontend
+        shell: pwsh
+        working-directory: ui_source
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "Frontend dependency installation failed." }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { throw "Frontend type-check failed." }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "Frontend production build failed." }
+
       - name: 🔨 Install Windows resources and build app
         shell: pwsh
         env:
@@ -213,8 +194,10 @@ jobs:
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
           $env:CGO_ENABLED = "0"
-          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\Ethify.exe" ./cmd/ethify-client
+          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\Splixo.exe" ./cmd/ethify-client
           if ($LASTEXITCODE -ne 0) { throw "Splixo Windows build failed." }
+          go build -tags production -trimpath "-ldflags=-s -w -X main.version=$env:VERSION" -o "$stage\EthifyNativeHost.exe" ./cmd/ethify-client
+          if ($LASTEXITCODE -ne 0) { throw "Splixo Native Messaging host build failed." }
           Copy-Item README.md, LICENSE, assets\icon.ico -Destination $stage
           Copy-Item configs -Destination $stage -Recurse
           Copy-Item browser-extension -Destination $stage -Recurse
@@ -244,7 +227,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [detect, build-and-release, build-macos-releases, build-windows-installer]
+    needs: [detect, build-and-release, build-windows-installer]
     if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:

@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Downloads
+
+- Added duplicate detection for concurrent downloads and browser handoffs.
+- Added safe destination-conflict choices when moving completed downloads.
+- Improved recovery for refreshed download URLs while validating completed partial data.
+- Added automatic network-failure retries with increasing backoff, plus an automatic
+  **Update URL** prompt when a transfer's address expires or its file changes.
+
+### Windows reliability and release packaging
+
+- Kept isolated TCP/UDP connection failures out of router-wide status; repeated failures
+  now produce a concise warning that clears when connections recover.
+- Updated the Windows release pipeline to build the Splixo desktop app and its native
+  messaging host from the same source revision.
+
 ## [Ethify 1.1.1] - 2026-11-27
 
 ### Installers and publishing

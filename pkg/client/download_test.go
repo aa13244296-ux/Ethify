@@ -106,6 +106,83 @@ func TestUserFacingDownloadError(t *testing.T) {
 	}
 }
 
+func TestDownloadNeedsAddressRefreshForExpiredOrChangedAddress(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "unauthorized URL", err: downloadHTTPError(http.StatusUnauthorized, "HTTP 401"), want: true},
+		{name: "expired signed URL", err: fmt.Errorf("download range: %w", downloadHTTPError(http.StatusForbidden, "HTTP 403")), want: true},
+		{name: "missing URL", err: downloadHTTPError(http.StatusNotFound, "HTTP 404"), want: true},
+		{name: "removed URL", err: downloadHTTPError(http.StatusGone, "HTTP 410"), want: true},
+		{name: "server outage", err: downloadHTTPError(http.StatusServiceUnavailable, "HTTP 503"), want: false},
+		{name: "network outage", err: &url.Error{Op: "Get", URL: "https://example.test/file", Err: errors.New("connection refused")}, want: false},
+		{name: "changed file validator", err: changedDownloadRepresentationError("server changed the file ETag"), want: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := downloadNeedsAddressRefresh(test.err); got != test.want {
+				t.Fatalf("downloadNeedsAddressRefresh() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestFailedDownloadMarksExpiredAddressForRefresh(t *testing.T) {
+	payload := []byte("expired")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.Header().Set("ETag", `"expired-version"`)
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+			return
+		}
+		http.Error(w, "signed URL expired", http.StatusForbidden)
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL + "/expired.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close expired URL manager: %v", err)
+		}
+	})
+	loopback := testLoopbackInterfaceIndex(t)
+	started, err := manager.startWithNetworks(context.Background(), target, []DownloadNetwork{
+		{InterfaceIndex: loopback, Name: "loopback", Address: "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatalf("start download before URL expiry: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var failed DownloadSnapshot
+	for time.Now().Before(deadline) {
+		tasks := manager.List()
+		if len(tasks) == 1 && tasks[0].ID == started.ID && tasks[0].State == "failed" {
+			failed = tasks[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if failed.State != "failed" {
+		t.Fatalf("download state = %q, want failure after the server rejects the URL", failed.State)
+	}
+	if !failed.AddressRefreshRequired || failed.AutoRetry {
+		t.Fatalf("failed download flags: refresh=%t autoRetry=%t, want URL refresh only", failed.AddressRefreshRequired, failed.AutoRetry)
+	}
+	if !strings.Contains(failed.Error, "HTTP 403") {
+		t.Fatalf("failed download error = %q, want HTTP 403", failed.Error)
+	}
+}
+
 func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
 	payload := []byte("ethifi-range-fallback-payload")
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -988,6 +1065,443 @@ func TestDownloadManagerFallsBackToSingleAdapterWithoutRangeSupport(t *testing.T
 	}
 }
 
+func TestDownloadProgressUsesUniqueBytesAndNeverExceedsSize(t *testing.T) {
+	task := &downloadTask{
+		size:          100,
+		downloaded:    atomic.Int64{},
+		rangeProgress: make(map[int64]int64),
+	}
+	task.updateRangeProgress(0, 60)
+	task.updateRangeProgress(0, 25)
+	task.updateRangeProgress(0, 80)
+	if got := task.downloaded.Load(); got != 80 {
+		t.Fatalf("downloaded = %d after retry progress, want 80 unique bytes", got)
+	}
+	task.downloaded.Store(107)
+	snapshot := task.snapshot()
+	if snapshot.Downloaded != 100 || snapshot.Progress != 100 {
+		t.Fatalf("snapshot progress = %d bytes, %.1f%%; want 100 bytes, 100%%", snapshot.Downloaded, snapshot.Progress)
+	}
+}
+
+func TestUpdatedDownloadAddressOnlyReusesProgressForSameRepresentation(t *testing.T) {
+	tests := []struct {
+		name        string
+		oldURL      string
+		newURL      string
+		oldETag     string
+		newETag     string
+		oldModified string
+		newModified string
+		wantReuse   bool
+	}{
+		{
+			name:   "same URL without validators requires chunk verification",
+			oldURL: "https://example.test/file?token=old",
+			newURL: "https://example.test/file?token=old",
+		},
+		{
+			name:      "new signed URL with matching ETag",
+			oldURL:    "https://example.test/file?token=old",
+			newURL:    "https://example.test/file?token=new",
+			oldETag:   `"same"`,
+			newETag:   `"same"`,
+			wantReuse: true,
+		},
+		{
+			name:    "new URL with changed ETag",
+			oldURL:  "https://example.test/file?token=old",
+			newURL:  "https://example.test/file?token=new",
+			oldETag: `"old"`,
+			newETag: `"new"`,
+		},
+		{
+			name:        "matching Last-Modified is insufficient",
+			oldURL:      "https://example.test/file?token=old",
+			newURL:      "https://example.test/file?token=new",
+			oldModified: "Mon, 02 Jan 2006 15:04:05 GMT",
+			newModified: "Mon, 02 Jan 2006 15:04:05 GMT",
+		},
+		{
+			name:    "weak matching ETags are insufficient",
+			oldURL:  "https://example.test/file?token=old",
+			newURL:  "https://example.test/file?token=new",
+			oldETag: `W/"same"`,
+			newETag: `W/"same"`,
+		},
+		{
+			name:   "new URL without validators",
+			oldURL: "https://example.test/file?token=old",
+			newURL: "https://example.test/file?token=new",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := canReuseDownloadProgress(
+				test.oldURL,
+				test.newURL,
+				test.oldETag,
+				test.oldModified,
+				test.newETag,
+				test.newModified,
+			); got != test.wantReuse {
+				t.Fatalf("canReuseDownloadProgress() = %v, want %v", got, test.wantReuse)
+			}
+		})
+	}
+}
+
+func TestAddressRefreshVerifiesSavedChunksAsynchronously(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		remoteFirstChunk     string
+		wantExistingRetained bool
+	}{
+		{name: "matching chunk", remoteFirstChunk: "abcdefgh", wantExistingRetained: true},
+		{name: "changed chunk", remoteFirstChunk: "ABCDEFGH", wantExistingRetained: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			loopbackIndex := testLoopbackInterfaceIndex(t)
+			payload := []byte(test.remoteFirstChunk + "ijklmnop")
+			rangeVerified := make(chan struct{}, 1)
+			releaseVerification := make(chan struct{})
+			var firstChunkRangeCalls atomic.Int32
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseVerification) }) }
+			defer release()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				start, end, ok := parseTestRange(r.Header.Get("Range"))
+				if !ok || end >= int64(len(payload)) {
+					http.Error(w, "invalid range", http.StatusBadRequest)
+					return
+				}
+				if start == 0 && end == 7 {
+					firstChunkRangeCalls.Add(1)
+					select {
+					case rangeVerified <- struct{}{}:
+					default:
+					}
+					<-releaseVerification
+				}
+				w.Header().Set("ETag", `"new-representation"`)
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+				w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[start : end+1])
+			}))
+			defer server.Close()
+
+			manager := NewDownloadManager(t.TempDir())
+			t.Cleanup(func() {
+				if err := manager.Close(); err != nil {
+					t.Errorf("close download manager: %v", err)
+				}
+			})
+			id := "refresh-verification"
+			partPath := filepath.Join(manager.outputDir, id+".part")
+			file, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.WriteAt([]byte("abcdefgh"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Truncate(int64(len(payload))); err != nil {
+				t.Fatal(err)
+			}
+			task := &downloadTask{
+				id:         id,
+				name:       "payload.bin",
+				state:      "paused",
+				size:       int64(len(payload)),
+				file:       file,
+				partPath:   partPath,
+				final:      filepath.Join(manager.outputDir, "payload.bin"),
+				target:     "https://old.example/payload.bin",
+				etag:       `"old-representation"`,
+				headers:    make(http.Header),
+				resumePath: filepath.Join(manager.resumeDir, id+".json"),
+				completed:  []bool{true, false},
+				chunkSize:  8,
+			}
+			manager.tasks[id] = task
+			target, err := url.Parse(server.URL + "/payload.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			networks := []DownloadNetwork{{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}}
+			initial, err := manager.startAddressRefresh(id, target, networks, make(http.Header))
+			if err != nil {
+				t.Fatalf("start async address refresh: %v", err)
+			}
+			if initial.State != "verifying" || initial.VerificationStatus == "" {
+				t.Fatalf("initial refresh snapshot = %+v, want visible verifying state", initial)
+			}
+			select {
+			case <-rangeVerified:
+			case <-time.After(5 * time.Second):
+				t.Fatal("address refresh did not start verifying the saved chunk")
+			}
+			inProgress := task.snapshot()
+			if inProgress.State != "verifying" || inProgress.VerificationTotal != 8 {
+				t.Fatalf("in-progress snapshot = %+v, want 8 bytes being verified asynchronously", inProgress)
+			}
+			release()
+
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				current := task.snapshot()
+				if current.State == "completed" || current.State == "failed" || current.State == "paused" {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			current := task.snapshot()
+			if current.State != "completed" {
+				t.Fatalf("refreshed download state = %q, error %q; want completed", current.State, current.Error)
+			}
+			got, err := os.ReadFile(task.final)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("refreshed file = %q, want %q", got, payload)
+			}
+			wantRangeCalls := int32(1)
+			if !test.wantExistingRetained {
+				wantRangeCalls = 2
+			}
+			if got := firstChunkRangeCalls.Load(); got != wantRangeCalls {
+				t.Fatalf("first chunk range requests = %d, want %d", got, wantRangeCalls)
+			}
+			if current.RestartedFromStart != !test.wantExistingRetained {
+				t.Fatalf("restartedFromStart = %v, want %v", current.RestartedFromStart, !test.wantExistingRetained)
+			}
+		})
+	}
+}
+
+func TestRetryFailedDownloadAfterNetworkReturns(t *testing.T) {
+	payload := bytes.Repeat([]byte("resume-after-network-return"), 64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rangeValue := r.Header.Get("Range")
+		start, end, ok := parseTestRange(rangeValue)
+		if !ok || end >= int64(len(payload)) {
+			http.Error(w, "invalid range", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("ETag", `"stable"`)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	target, err := url.Parse(server.URL + "/resume.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "0123456789abcdef"
+	finalPath := filepath.Join(root, "resume.bin")
+	partPath := finalPath + "." + id + ".part"
+	part, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := part.Truncate(int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &downloadTask{
+		id:            id,
+		name:          "resume.bin",
+		addedAt:       time.Now(),
+		state:         "failed",
+		size:          int64(len(payload)),
+		file:          part,
+		partPath:      partPath,
+		final:         finalPath,
+		target:        target.String(),
+		etag:          `"stable"`,
+		resumePath:    filepath.Join(root, id+".json"),
+		ctx:           ctx,
+		cancel:        cancel,
+		autoRetry:     true,
+		retryAfter:    time.Now().Add(-time.Second),
+		chunkSize:     int64(len(payload)),
+		completed:     []bool{false},
+		rangeProgress: make(map[int64]int64),
+		lastSample:    time.Now(),
+	}
+	manager := &DownloadManager{
+		tasks:     map[string]*downloadTask{id: task},
+		reserved:  map[string]struct{}{finalPath: {}},
+		outputDir: root,
+		resumeDir: root,
+	}
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close download manager: %v", err)
+		}
+	})
+	if err := task.persistResumeState(); err != nil {
+		t.Fatal(err)
+	}
+
+	loopback := testLoopbackInterfaceIndex(t)
+	manager.retryFailedDownloads(context.Background(), []DownloadNetwork{
+		{InterfaceIndex: loopback, Name: "test loopback", Address: "127.0.0.1"},
+	}, time.Now())
+	waitForDownloadState(t, manager, id, "completed")
+	got, err := os.ReadFile(finalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("automatic retry did not produce the expected file")
+	}
+}
+
+func TestAutomaticRetryBackoffGrowsAcrossRepeatedNetworkFailures(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	target := server.URL + "/unavailable.bin"
+	server.Close()
+
+	directory := t.TempDir()
+	manager := NewDownloadManager(directory)
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close retry-backoff manager: %v", err)
+		}
+	})
+	id := "0123456789abcdef"
+	finalPath := filepath.Join(directory, "unavailable.bin")
+	partPath := finalPath + "." + id + ".part"
+	part, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := part.Truncate(16); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &downloadTask{
+		id:         id,
+		name:       "unavailable.bin",
+		addedAt:    time.Now(),
+		state:      "failed",
+		size:       16,
+		file:       part,
+		partPath:   partPath,
+		final:      finalPath,
+		target:     target,
+		resumePath: filepath.Join(manager.resumeDir, id+".json"),
+		ctx:        ctx,
+		cancel:     cancel,
+		autoRetry:  true,
+		retryCount: 2,
+		chunkSize:  16,
+		completed:  []bool{false},
+	}
+	manager.tasks[id] = task
+	manager.reserved[finalPath] = struct{}{}
+	if err := task.persistResumeState(); err != nil {
+		t.Fatal(err)
+	}
+
+	loopback := testLoopbackInterfaceIndex(t)
+	manager.retryFailedDownloads(context.Background(), []DownloadNetwork{
+		{InterfaceIndex: loopback, Name: "loopback", Address: "127.0.0.1"},
+	}, time.Now())
+
+	snapshot := manager.List()[0]
+	if snapshot.State != "failed" || !snapshot.AutoRetry || snapshot.AddressRefreshRequired {
+		t.Fatalf("failed retry snapshot = %+v, want pending network retry only", snapshot)
+	}
+	task.mu.Lock()
+	retryCount := task.retryCount
+	retryDelay := time.Until(task.retryAfter)
+	task.mu.Unlock()
+	if retryCount != 3 {
+		t.Fatalf("retry count = %d, want 3 after carrying forward previous attempts", retryCount)
+	}
+	if retryDelay < 7*time.Second || retryDelay > 8*time.Second {
+		t.Fatalf("next retry delay = %s, want capped exponential delay near 8s", retryDelay)
+	}
+}
+
+func TestAddressRefreshRequiredSurvivesRestart(t *testing.T) {
+	directory := t.TempDir()
+	manager := NewDownloadManager(directory)
+	id := "0123456789abcdef"
+	finalPath := filepath.Join(directory, "expired.bin")
+	partPath := finalPath + "." + id + ".part"
+	part, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := part.Truncate(16); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &downloadTask{
+		id:                     id,
+		name:                   "expired.bin",
+		addedAt:                time.Now(),
+		state:                  "failed",
+		size:                   16,
+		file:                   part,
+		partPath:               partPath,
+		final:                  finalPath,
+		target:                 "https://example.test/expired.bin",
+		resumePath:             filepath.Join(manager.resumeDir, id+".json"),
+		ctx:                    ctx,
+		cancel:                 cancel,
+		addressRefreshRequired: true,
+		chunkSize:              16,
+		completed:              []bool{false},
+	}
+	manager.tasks[id] = task
+	manager.reserved[finalPath] = struct{}{}
+	if err := task.persistResumeState(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatalf("close manager before restart: %v", err)
+	}
+
+	restarted := NewDownloadManager(directory)
+	t.Cleanup(func() {
+		if err := restarted.Close(); err != nil {
+			t.Errorf("close restarted manager: %v", err)
+		}
+	})
+	tasks := restarted.List()
+	if len(tasks) != 1 || tasks[0].State != "failed" ||
+		!tasks[0].AddressRefreshRequired ||
+		tasks[0].Error != "The server rejected this address or its file changed. Enter a fresh URL to verify and resume." {
+		t.Fatalf("restored failed task = %+v, want failed state and update-URL prompt marker", tasks)
+	}
+}
+
+func parseTestRange(value string) (int64, int64, bool) {
+	if !strings.HasPrefix(value, "bytes=") {
+		return 0, 0, false
+	}
+	parts := strings.Split(strings.TrimPrefix(value, "bytes="), "-")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	start, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	end, err := strconv.ParseInt(parts[1], 10, 64)
+	return start, end, err == nil
+}
+
 func TestSelectDownloadProbeAllowsUnknownSizeStreamFallback(t *testing.T) {
 	probe, err := selectDownloadProbe([]downloadNetworkProbe{
 		{
@@ -1465,4 +1979,182 @@ func testLoopbackInterfaceIndex(t *testing.T) int {
 	}
 	t.Skip("loopback interface is unavailable")
 	return 0
+}
+
+func TestStartPausedWithRangeSupportDoesNotStartDownload(t *testing.T) {
+	payload := []byte("queued ranged download")
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	var bodyRequests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.Header().Set("ETag", `"queued-version"`)
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+			return
+		}
+		rangeHeader := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
+		bounds := strings.Split(rangeHeader, "-")
+		if len(bounds) != 2 {
+			http.Error(w, "expected a ranged request", http.StatusBadRequest)
+			return
+		}
+		start, startErr := strconv.Atoi(bounds[0])
+		end, endErr := strconv.Atoi(bounds[1])
+		if startErr != nil || endErr != nil || start < 0 || end < start || end >= len(payload) {
+			http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		bodyRequests.Add(1)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.Header().Set("ETag", `"queued-version"`)
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/queued.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := []DownloadNetwork{{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}}
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close queued download manager: %v", err)
+		}
+	})
+
+	queued, err := manager.startWithNetworksAndHeadersAndOptionsMode(
+		context.Background(), target, network, nil, DownloadStartOptions{}, true,
+	)
+	if err != nil {
+		t.Fatalf("queue ranged download: %v", err)
+	}
+	if queued.State != "paused" || !queued.CanResume || queued.Downloaded != 0 {
+		t.Fatalf("queued download = %+v, want paused, resumable, and untouched", queued)
+	}
+	if got := bodyRequests.Load(); got != 0 {
+		t.Fatalf("download requests before resume = %d, want 0", got)
+	}
+
+	if _, err := manager.resumeWithNetworks(context.Background(), queued.ID, network); err != nil {
+		t.Fatalf("resume queued download: %v", err)
+	}
+	waitForDownloadState(t, manager, queued.ID, "completed")
+	if got := bodyRequests.Load(); got == 0 {
+		t.Fatal("resumed download did not request any file ranges")
+	}
+	actual, err := os.ReadFile(filepath.Join(manager.outputDir, queued.Name))
+	if err != nil {
+		t.Fatalf("read completed queued download: %v", err)
+	}
+	if !bytes.Equal(actual, payload) {
+		t.Fatalf("downloaded payload = %q, want %q", actual, payload)
+	}
+}
+
+func TestStartPausedWithStreamFallbackDoesNotStartDownload(t *testing.T) {
+	payload := []byte("queued streamed download")
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	var bodyRequests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.Header().Set("ETag", `"queued-stream-version"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		bodyRequests.Add(1)
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("ETag", `"queued-stream-version"`)
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/queued-stream.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := []DownloadNetwork{{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}}
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close queued stream manager: %v", err)
+		}
+	})
+
+	queued, err := manager.startWithNetworksAndHeadersAndOptionsMode(
+		context.Background(), target, network, nil, DownloadStartOptions{}, true,
+	)
+	if err != nil {
+		t.Fatalf("queue non-range download: %v", err)
+	}
+	if queued.State != "paused" || !queued.CanResume || queued.Downloaded != 0 {
+		t.Fatalf("queued streamed download = %+v, want paused, resumable, and untouched", queued)
+	}
+	if got := bodyRequests.Load(); got != 0 {
+		t.Fatalf("stream requests before resume = %d, want 0", got)
+	}
+
+	if _, err := manager.resumeWithNetworks(context.Background(), queued.ID, network); err != nil {
+		t.Fatalf("resume queued stream: %v", err)
+	}
+	waitForDownloadState(t, manager, queued.ID, "completed")
+	if got := bodyRequests.Load(); got != 1 {
+		t.Fatalf("stream requests after resume = %d, want 1", got)
+	}
+	actual, err := os.ReadFile(filepath.Join(manager.outputDir, queued.Name))
+	if err != nil {
+		t.Fatalf("read completed queued stream: %v", err)
+	}
+	if !bytes.Equal(actual, payload) {
+		t.Fatalf("streamed payload = %q, want %q", actual, payload)
+	}
+}
+
+func TestStartPausedRejectsUnknownSizeStream(t *testing.T) {
+	loopbackIndex := testLoopbackInterfaceIndex(t)
+	var bodyRequests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Transfer-Encoding", "chunked")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("unknown-size"))
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			return
+		}
+		bodyRequests.Add(1)
+		_, _ = w.Write([]byte("unknown-size"))
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/unknown-size.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := []DownloadNetwork{{InterfaceIndex: loopbackIndex, Name: "loopback", Address: "127.0.0.1"}}
+	manager := NewDownloadManager(t.TempDir())
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close unknown-size manager: %v", err)
+		}
+	})
+
+	_, err = manager.startWithNetworksAndHeadersAndOptionsMode(
+		context.Background(), target, network, nil, DownloadStartOptions{}, true,
+	)
+	if err == nil || !strings.Contains(err.Error(), "does not report a file size") {
+		t.Fatalf("queue unknown-size stream error = %v, want an actionable size requirement", err)
+	}
+	if got := bodyRequests.Load(); got != 0 {
+		t.Fatalf("stream requests for rejected queue = %d, want 0", got)
+	}
+	if got := len(manager.List()); got != 0 {
+		t.Fatalf("queued tasks after rejecting unknown-size stream = %d, want 0", got)
+	}
 }

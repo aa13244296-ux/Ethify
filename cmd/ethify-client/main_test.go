@@ -18,6 +18,10 @@ func TestToggleExistingLocalRouter(t *testing.T) {
 			return
 		}
 		if r.Method == http.MethodPost {
+			if r.Header.Get("X-Splixo-Request") != "1" {
+				http.Error(w, "missing request intent header", http.StatusForbidden)
+				return
+			}
 			var request struct {
 				Enabled bool `json:"enabled"`
 			}

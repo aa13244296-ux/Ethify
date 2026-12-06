@@ -137,7 +137,7 @@ func ensureEthifyService(extensionID string) (string, error) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return "", errors.New("Splixo did not start its local service")
+	return "", errors.New("the Splixo service did not start")
 }
 
 func validNativeHostExtensionID(id string) bool {
@@ -279,7 +279,7 @@ func readEthifyServiceAddress() (string, error) {
 
 func writeEthifyServiceAddress(address string) error {
 	if !validEthifyServiceAddress(address) {
-		return errors.New("Splixo service address must use a loopback IP and valid port")
+		return errors.New("the Splixo service address must use a loopback IP and valid port")
 	}
 	path, err := ethifyServiceAddressPath()
 	if err != nil {

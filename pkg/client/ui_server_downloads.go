@@ -127,7 +127,6 @@ func (u *UIServer) handleDownloadProbe(w http.ResponseWriter, r *http.Request) {
 		"filename":        probe.filename,
 		"supportsRange":   probe.supportsRange,
 		"outputDirectory": u.downloadLocation(),
-		"duplicates":      u.downloads.FindDuplicates(request.URL, probe.filename, probe.size),
 	})
 }
 
@@ -149,6 +148,8 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 			DownloadLater    bool              `json:"downloadLater,omitempty"`
 			Filename         string            `json:"filename,omitempty"`
 			OutputDirectory  string            `json:"outputDirectory,omitempty"`
+			ReplaceID        string            `json:"replaceId,omitempty"`
+			AllowDuplicate   bool              `json:"allowDuplicate,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid download request: "+err.Error())
@@ -159,6 +160,8 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 		options := DownloadStartOptions{
 			Filename:        request.Filename,
 			OutputDirectory: request.OutputDirectory,
+			ReplaceID:       request.ReplaceID,
+			AllowDuplicate:  request.AllowDuplicate,
 		}
 		if strings.TrimSpace(options.OutputDirectory) == "" {
 			options.OutputDirectory = u.downloadLocation()
@@ -169,6 +172,9 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 			snapshot, err = u.downloads.StartWithOptions(r.Context(), request.URL, request.InterfaceIndices, request.Headers, options)
 		}
 		if err != nil {
+			if writeDuplicateTransferConflict(w, err) {
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, userFacingDownloadError(err))
 			return
 		}
@@ -244,20 +250,31 @@ func (u *UIServer) handleRefreshDownloadAddress(w http.ResponseWriter, r *http.R
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
-		ID               string `json:"id"`
-		URL              string `json:"url"`
-		InterfaceIndices []int  `json:"interfaceIndices"`
+		ID               string            `json:"id"`
+		URL              string            `json:"url"`
+		InterfaceIndices []int             `json:"interfaceIndices"`
+		Headers          map[string]string `json:"headers,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid refreshed address request: "+err.Error())
 		return
 	}
-	snapshot, err := u.downloads.RefreshAddress(r.Context(), request.ID, request.URL, request.InterfaceIndices)
+	var snapshot DownloadSnapshot
+	var err error
+	if request.Headers != nil {
+		snapshot, err = u.downloads.RefreshAddressWithHeaders(r.Context(), request.ID, request.URL, request.InterfaceIndices, request.Headers)
+	} else {
+		snapshot, err = u.downloads.RefreshAddress(r.Context(), request.ID, request.URL, request.InterfaceIndices)
+	}
 	if err != nil {
+		if writeDuplicateTransferConflict(w, err) {
+			return
+		}
 		writeJSONError(w, http.StatusConflict, userFacingDownloadError(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(snapshot)
 }
 
@@ -298,9 +315,10 @@ func (u *UIServer) handleDownloadAction(w http.ResponseWriter, r *http.Request) 
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var request struct {
-		ID          string `json:"id"`
-		Action      string `json:"action"`
-		Destination string `json:"destination,omitempty"`
+		ID             string `json:"id"`
+		Action         string `json:"action"`
+		Destination    string `json:"destination,omitempty"`
+		ConflictPolicy string `json:"conflictPolicy,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid download action: "+err.Error())
@@ -314,7 +332,7 @@ func (u *UIServer) handleDownloadAction(w http.ResponseWriter, r *http.Request) 
 	case "open-folder":
 		err = u.downloads.OpenFolder(request.ID)
 	case "move":
-		result, err = u.downloads.Move(request.ID, request.Destination)
+		result, err = u.downloads.MoveWithConflictPolicy(request.ID, request.Destination, request.ConflictPolicy)
 	default:
 		writeJSONError(w, http.StatusBadRequest, "unsupported download action")
 		return

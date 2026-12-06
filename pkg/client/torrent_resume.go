@@ -14,13 +14,14 @@ import (
 )
 
 type torrentResumeRecord struct {
-	Version   int               `json:"version"`
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Source    string            `json:"source"`
-	OutputDir string            `json:"outputDir,omitempty"`
-	AddedAt   time.Time         `json:"addedAt,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
+	Version    int               `json:"version"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Source     string            `json:"source"`
+	InfoHashes []string          `json:"infoHashes,omitempty"`
+	OutputDir  string            `json:"outputDir,omitempty"`
+	AddedAt    time.Time         `json:"addedAt,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
 }
 
 func (m *TorrentManager) autoResumePaused(ctx context.Context) {
@@ -62,13 +63,14 @@ func (task *torrentTask) persistRecord() error {
 		}
 	}
 	record := torrentResumeRecord{
-		Version:   1,
-		ID:        task.id,
-		Name:      task.name,
-		Source:    task.source,
-		OutputDir: task.outputDir,
-		AddedAt:   task.addedAt,
-		Headers:   headers,
+		Version:    1,
+		ID:         task.id,
+		Name:       task.name,
+		Source:     task.source,
+		InfoHashes: append([]string(nil), task.infoHashes...),
+		OutputDir:  task.outputDir,
+		AddedAt:    task.addedAt,
+		Headers:    headers,
 	}
 	path := task.resumePath
 	task.mu.Unlock()
@@ -95,6 +97,7 @@ func (task *torrentTask) persistMetainfo() error {
 	}
 	task.mu.Lock()
 	task.metainfoSaved = true
+	task.infoHashes = torrentInfoHashesFromInfoBytes(metainfo.InfoBytes)
 	task.mu.Unlock()
 	return task.persistRecord()
 }
@@ -164,6 +167,10 @@ func (m *TorrentManager) restore() error {
 			resumePath:   path,
 			metainfoPath: filepath.Join(m.resumeDir, record.ID+".torrent"),
 			headers:      headers,
+			infoHashes:   append([]string(nil), record.InfoHashes...),
+		}
+		if len(task.infoHashes) == 0 {
+			task.infoHashes = torrentInfoHashesFromSource(task.source)
 		}
 		if task.addedAt.IsZero() {
 			info, err := os.Stat(path)
@@ -175,11 +182,37 @@ func (m *TorrentManager) restore() error {
 		}
 		if _, err := os.Stat(task.metainfoPath); err == nil {
 			task.metainfoSaved = true
+			metadata, loadErr := metainfo.LoadFromFile(task.metainfoPath)
+			if loadErr != nil {
+				failures = append(failures, fmt.Errorf("%s: load saved torrent metadata: %w", entry.Name(), loadErr))
+				continue
+			}
+			task.infoHashes = torrentInfoHashesFromInfoBytes(metadata.InfoBytes)
 		} else if !os.IsNotExist(err) {
 			failures = append(failures, fmt.Errorf("%s: inspect torrent metadata: %w", entry.Name(), err))
 			continue
 		}
-		m.tasks[task.id] = task
+		err = withUniqueTransferCreate(
+			m.creationLocks(),
+			task.source,
+			task.name,
+			task.id,
+			true,
+			m.FindDuplicates,
+			func() error {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if _, exists := m.tasks[task.id]; exists {
+					return errors.New("another saved torrent uses this ID")
+				}
+				m.tasks[task.id] = task
+				return nil
+			},
+		)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
+			continue
+		}
 	}
 	return errors.Join(failures...)
 }
